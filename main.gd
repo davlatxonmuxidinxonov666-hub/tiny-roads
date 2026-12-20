@@ -64,6 +64,9 @@ var mat_white: StandardMaterial3D
 var mat_wood: StandardMaterial3D
 var mat_smoke: StandardMaterial3D
 var mat_frame: StandardMaterial3D
+var mat_flag: StandardMaterial3D
+var mat_gold: StandardMaterial3D
+var flag: Node3D
 
 var clouds: Array = []
 var gulls: Array = []
@@ -219,16 +222,17 @@ func _setup_puzzle() -> void:
 	GW = sz.x
 	GH = sz.y
 	base_mask = _generate_tree()
+	var leaves: Array[int] = []
+	for i in GW * GH:
+		if _degree(base_mask[i]) == 1:
+			leaves.append(i)
+	source = leaves[rng.randi_range(0, leaves.size() - 1)]
 	rot.resize(GW * GH)
 	while true:
 		for i in GW * GH:
 			rot[i] = rng.randi_range(0, 3)
+		rot[source] = 0  # the main house is fixed and already faces its road
 		if not _is_solved():
-			break
-	source = 0
-	for i in GW * GH:
-		if _degree(base_mask[i]) == 1:
-			source = i
 			break
 
 
@@ -294,7 +298,9 @@ func _build_tile(i: int) -> void:
 	pivot.rotation.y = angle
 	_block(pivot, mat_frame)
 	var m := base_mask[i]
-	if _degree(m) == 1:
+	if i == source:
+		_build_main_house(pivot, m)
+	elif _degree(m) == 1:
 		_build_house_tile(pivot, m)
 	else:
 		var rm := _road_model_for(m)
@@ -326,6 +332,54 @@ func _build_house_tile(pivot: Node3D, m: int) -> void:
 	stub.scale = Vector3(TILE * 0.96, TILE, TILE * 0.5)
 	var house := _model(HOUSES[rng.randi_range(0, HOUSES.size() - 1)], holder, Vector3(0, 0, TILE * 0.2), PI, TILE * 0.48)
 	_add_smoke(house, Vector3(0.25, 1.5, 0.2))
+
+
+## The main house: the road network starts here. It cannot be turned.
+func _build_main_house(pivot: Node3D, m: int) -> void:
+	var d := 0
+	for k in 4:
+		if m & (1 << k):
+			d = k
+	var holder := Node3D.new()
+	pivot.add_child(holder)
+	holder.rotation.y = -PI / 2.0 * d
+	var base := _model("pavement", holder)
+	base.scale = Vector3(TILE * 0.96, TILE, TILE * 0.96)
+	var stub := _model("road-straight", holder, Vector3(0, 0.14, -TILE * 0.25))
+	stub.scale = Vector3(TILE * 0.96, TILE, TILE * 0.5)
+	var scl := TILE * 0.55
+	var main := _model("building-small-b", holder, Vector3(0, 0, TILE * 0.2), PI, scl)
+	var tint := StandardMaterial3D.new()
+	tint.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	tint.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	tint.blend_mode = BaseMaterial3D.BLEND_MODE_MUL
+	tint.albedo_color = Color(1.0, 0.82, 0.45)
+	var parts: Array = []
+	_collect_meshes(main, parts)
+	for mi in parts:
+		(mi as MeshInstance3D).material_overlay = tint
+	var roof := 1.62 * scl
+	# Bright red roof so the main house is easy to spot from above.
+	_box(Vector3(0.86 * scl, 0.1, 0.86 * scl), mat_flag, Vector3(0, roof + 0.02, TILE * 0.2), holder)
+	_box(Vector3(0.5 * scl, 0.12, 0.5 * scl), mat_gold, Vector3(0, roof + 0.1, TILE * 0.2), holder)
+	var pole_pos := Vector3(0, roof, TILE * 0.2)
+	_box(Vector3(0.06, 1.1, 0.06), mat_white, pole_pos + Vector3(0, 0.55, 0), holder)
+	flag = Node3D.new()
+	holder.add_child(flag)
+	flag.position = pole_pos + Vector3(0.03, 0.9, 0)
+	_box(Vector3(0.72, 0.42, 0.04), mat_flag, Vector3(0.36, 0, 0), flag)
+	# A soft golden ring on the ground marks the start.
+	var ring := MeshInstance3D.new()
+	var tm := TorusMesh.new()
+	tm.inner_radius = 0.8
+	tm.outer_radius = 0.9
+	tm.rings = 24
+	tm.ring_segments = 6
+	ring.mesh = tm
+	ring.material_override = mat_gold
+	ring.position = Vector3(0, 0.16, 0)
+	ring.scale = Vector3(1, 0.3, 1)
+	holder.add_child(ring)
 
 
 ## Calm frame of trees around the puzzle, so the roads stay easy to read.
@@ -435,6 +489,13 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _rotate_tile(i: int) -> void:
+	if i == source:
+		var w := create_tween()
+		var base_angle := vis_angle[i]
+		w.tween_property(pivots[i], "rotation:y", base_angle + 0.12, 0.06)
+		w.tween_property(pivots[i], "rotation:y", base_angle - 0.12, 0.1)
+		w.tween_property(pivots[i], "rotation:y", base_angle, 0.06)
+		return
 	rot[i] = (rot[i] + 1) % 4
 	moves += 1
 	vis_angle[i] -= PI / 2.0
@@ -581,7 +642,7 @@ func _apply_sound() -> void:
 
 func _load_assets() -> void:
 	var city := ["road-straight", "road-straight-lightposts", "road-corner", "road-split",
-		"road-intersection", "grass", "grass-trees", "grass-trees-tall"]
+		"road-intersection", "grass", "grass-trees", "grass-trees-tall", "pavement"]
 	city.append_array(HOUSES)
 	for n in city:
 		models[n] = load("res://assets/city/%s.glb" % n)
@@ -604,6 +665,11 @@ func _make_materials() -> void:
 	mat_white = _mat(Color(0.97, 0.96, 0.92))
 	mat_frame = _mat(Color(0.85, 0.82, 0.76))
 	mat_wood = _mat(Color(0.62, 0.4, 0.24))
+	mat_flag = _mat(Color(0.9, 0.2, 0.2))
+	mat_gold = _mat(Color(1.0, 0.8, 0.25))
+	mat_gold.emission_enabled = true
+	mat_gold.emission = Color(1.0, 0.75, 0.2)
+	mat_gold.emission_energy_multiplier = 0.6
 	mat_smoke = _mat(Color(0.92, 0.92, 0.95))
 	mat_smoke.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat_smoke.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -790,6 +856,8 @@ func _process(delta: float) -> void:
 	var t := Time.get_ticks_msec() / 1000.0
 	if in_menu:
 		rig.rotation.y += delta * 0.12
+	if is_instance_valid(flag):
+		flag.rotation.y = sin(t * 3.0) * 0.35
 	for c in clouds:
 		var n: Node3D = c["node"]
 		n.position.x += c["speed"] * delta
