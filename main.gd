@@ -5,18 +5,56 @@ const TILE := 2.0
 # Directions: 0 = north (-z), 1 = east (+x), 2 = south (+z), 3 = west (-x)
 const DIRS := [Vector2i(0, -1), Vector2i(1, 0), Vector2i(0, 1), Vector2i(-1, 0)]
 const HOUSES := ["building-small-a", "building-small-b", "building-small-c", "building-small-d"]
+## Model heights (in model units) so a roof can sit on top.
+const HEIGHTS := {"building-small-a": 0.95, "building-small-b": 1.6265, "building-small-c": 1.75,
+	"building-small-d": 1.0, "building-garage": 0.55}
+const ROOF_COLORS := [Color(0.08, 0.3, 0.85), Color(0.1, 0.55, 0.15), Color(0.42, 0.14, 0.72), Color(0.95, 0.38, 0.02)]
 const TRUCKS := ["vehicle-truck-red", "vehicle-truck-yellow", "vehicle-truck-green", "vehicle-truck-purple"]
 const CAM_PITCH := 68.0
 const SAVE_PATH := "user://save.cfg"
-const ROAD_W := 0.8          # asphalt width (tile is 2.0)
-const ROAD_Y := 0.125        # asphalt sits just above the grass
+const ROAD_W := 0.8
+const ROAD_Y := 0.125
 const HINT_PRICE := 30
 const HOME_W := 4
 const HOME_H := 3
-## What the player can build on their own island, in order.
 const HOME_ITEMS := ["grass-trees", "building-small-a", "grass-trees-tall", "pavement-fountain",
 	"building-small-b", "grass-trees", "building-small-c", "building-garage",
 	"grass-trees-tall", "building-small-d", "pavement", "pavement-fountain"]
+const SEA_DARK := Color(0.05, 0.22, 0.34)
+
+## All texts in three languages.
+const TEXT := {
+	"subtitle": ["Connect the island", "Соедини остров", "Orolni bog'la"],
+	"play": ["PLAY  ·  Level %d", "ИГРАТЬ  ·  Уровень %d", "O'YNASH  ·  %d-daraja"],
+	"daily": ["Daily puzzle  ·  streak %d", "Задача дня  ·  серия %d", "Kunlik jumboq  ·  seriya %d"],
+	"daily_done": ["Daily puzzle: done  ·  streak %d", "Задача дня решена  ·  серия %d", "Kunlik jumboq yechildi  ·  seriya %d"],
+	"my_island": ["My island", "Мой остров", "Mening orolim"],
+	"sound": ["Sound", "Звук", "Ovoz"],
+	"vibro": ["Vibration", "Вибро", "Tebranish"],
+	"coins_menu": ["Coins: %d", "Монеты: %d", "Tangalar: %d"],
+	"level": ["LEVEL %d", "УРОВЕНЬ %d", "%d-DARAJA"],
+	"daily_short": ["DAILY", "ЗАДАЧА ДНЯ", "KUNLIK"],
+	"moves": ["Moves %d", "Ходы %d", "Yurish %d"],
+	"coins": ["Coins %d", "Монеты %d", "Tanga %d"],
+	"menu": ["Menu", "Меню", "Menyu"],
+	"hint": ["Hint (%d)", "Совет (%d)", "Yordam (%d)"],
+	"hint_buy": ["Hint · %d coins", "Совет · %d", "Yordam · %d"],
+	"restart": ["Restart", "Заново", "Qaytadan"],
+	"win": ["Island connected!", "Остров соединён!", "Orol bog'landi!"],
+	"win_daily": ["Daily puzzle solved!", "Задача дня решена!", "Kunlik jumboq yechildi!"],
+	"next": ["Next level", "Дальше", "Keyingisi"],
+	"win_info": ["Moves: %d   ·   +%d coins", "Ходы: %d   ·   +%d монет", "Yurish: %d   ·   +%d tanga"],
+	"streak": ["Streak: %d days  ·  +1 hint", "Серия: %d дн.  ·  +1 подсказка", "Seriya: %d kun  ·  +1 yordam"],
+	"tutorial": ["Tap tiles to turn them.\nConnect every house to the main house!",
+		"Нажимай на плитки, чтобы повернуть.\nСоедини все дома с главным домом!",
+		"Plitkani burish uchun bosing.\nHamma uylarni bosh uyga ulang!"],
+	"built": ["Built %d / %d   ·   Coins %d", "Построено %d / %d   ·   Монеты %d", "Qurildi %d / %d   ·   Tanga %d"],
+	"build": ["Build next  ·  %d coins", "Построить  ·  %d монет", "Qurish  ·  %d tanga"],
+	"need": ["Need %d coins. Solve levels to earn more!", "Нужно %d монет. Проходи уровни!", "%d tanga kerak. Darajalarni o'ting!"],
+	"complete": ["Your island is complete!\nNew islands are coming soon.", "Остров построен!\nСкоро новые острова.", "Orol qurib bo'lindi!\nTez orada yangi orollar."],
+	"back": ["Back", "Назад", "Orqaga"],
+}
+const LANGS := ["EN", "RU", "UZ"]
 
 var GW := 3
 var GH := 6
@@ -26,13 +64,16 @@ var vis_angle: Array[float] = []
 var pivots: Array[Node3D] = []
 var tile_meshes: Array = []
 var spin_tweens: Array = []
+var houses := {}             # tile index -> house record
 var source := 0
 var moves := 0
 var solved := false
-var mode := "menu"          # menu | game | island
-var daily := false          # is the current puzzle the daily one
+var mode := "menu"
+var daily := false
 var rng := RandomNumberGenerator.new()
 var demo_win := false
+var _best_moves := 0
+var _building := false
 
 # saved progress
 var level := 1
@@ -40,10 +81,14 @@ var coins := 0
 var hints := 3
 var home_built := 0
 var sound_on := true
-var daily_done := ""        # date of the last finished daily puzzle
+var vibro_on := true
+var lang := 0
+var daily_done := ""
 var daily_streak := 0
 
 var models := {}
+var house_shaders := {}      # texture -> nothing; we keep one shader resource
+var house_shader: Shader
 var rig: Node3D
 var camera: Camera3D
 var cam_distance := 12.0
@@ -59,15 +104,20 @@ var home: Node3D
 var island_sand: MeshInstance3D
 var island_earth: MeshInstance3D
 var water: ShaderMaterial
+var env: Environment
 
 var hud: Control
 var menu: Control
 var island_ui: Control
+var fade: ColorRect
 var level_label: Label
 var moves_label: Label
 var coins_label: Label
 var menu_coins: Label
+var subtitle_label: Label
 var hint_button: Button
+var menu_button: Button
+var restart_button: Button
 var win_panel: PanelContainer
 var win_title: Label
 var win_info: Label
@@ -75,16 +125,23 @@ var win_stars: HBoxContainer
 var next_button: Button
 var play_button: Button
 var daily_button: Button
+var island_button: Button
 var sound_button: Button
+var vibro_button: Button
+var lang_button: Button
 var build_button: Button
+var back_button: Button
+var island_title: Label
 var home_info: Label
 var tutorial_label: Label
 var pointer: Control
 var pointer_tile := -1
-var font: FontFile
+var font: Font
 
+var music: AudioStreamPlayer
 var snd_rotate: AudioStreamPlayer
 var snd_win: AudioStreamPlayer
+var snd_link: AudioStreamPlayer
 
 var mat_earth: StandardMaterial3D
 var mat_earth_dark: StandardMaterial3D
@@ -127,6 +184,10 @@ class RingMark extends Control:
 		draw_arc(Vector2.ZERO, 70.0, 0.0, TAU, 48, Color(1.0, 0.7, 0.15, 0.9), 5.0, true)
 
 
+func t(key: String) -> String:
+	return TEXT[key][lang]
+
+
 func _ready() -> void:
 	rng.randomize()
 	var args := OS.get_cmdline_user_args()
@@ -143,10 +204,16 @@ func _ready() -> void:
 		home_built = 0
 	if "--rich" in args:
 		coins = 400
-		home_built = 5
+		home_built = 6
+	for a in args:
+		if a.begins_with("--lang="):
+			lang = maxi(0, LANGS.find(a.substr(7).to_upper()))
 	_load_assets()
 	_make_materials()
 	_make_world()
+	if "--icon" in args:
+		_render_icon()
+		return
 	_make_life()
 	_make_ui()
 	_build_home()
@@ -163,18 +230,24 @@ func _ready() -> void:
 		_show_island()
 	else:
 		_show_menu()
+	fade.color.a = 1.0
+	create_tween().tween_property(fade, "color:a", 0.0, 0.5)
 
 
 # ---------- save ----------
 
 func _load_save() -> void:
 	var cfg := ConfigFile.new()
+	var sys_lang := OS.get_locale_language()
+	lang = 1 if sys_lang == "ru" else (2 if sys_lang == "uz" else 0)
 	if cfg.load(SAVE_PATH) == OK:
 		level = int(cfg.get_value("game", "level", 1))
 		coins = int(cfg.get_value("game", "coins", 0))
 		hints = int(cfg.get_value("game", "hints", 3))
 		home_built = int(cfg.get_value("game", "home_built", 0))
 		sound_on = bool(cfg.get_value("game", "sound", true))
+		vibro_on = bool(cfg.get_value("game", "vibro", true))
+		lang = int(cfg.get_value("game", "lang", lang))
 		daily_done = str(cfg.get_value("game", "daily_done", ""))
 		daily_streak = int(cfg.get_value("game", "daily_streak", 0))
 
@@ -186,6 +259,8 @@ func _save() -> void:
 	cfg.set_value("game", "hints", hints)
 	cfg.set_value("game", "home_built", home_built)
 	cfg.set_value("game", "sound", sound_on)
+	cfg.set_value("game", "vibro", vibro_on)
+	cfg.set_value("game", "lang", lang)
 	cfg.set_value("game", "daily_done", daily_done)
 	cfg.set_value("game", "daily_streak", daily_streak)
 	cfg.save(SAVE_PATH)
@@ -196,8 +271,13 @@ func _today() -> String:
 
 
 func _yesterday() -> String:
-	var t := Time.get_unix_time_from_datetime_string(_today() + "T12:00:00")
-	return Time.get_date_string_from_unix_time(int(t) - 86400)
+	var tm := Time.get_unix_time_from_datetime_string(_today() + "T12:00:00")
+	return Time.get_date_string_from_unix_time(int(tm) - 86400)
+
+
+func _buzz(ms: int) -> void:
+	if vibro_on:
+		Input.vibrate_handheld(ms)
 
 
 # ---------- puzzle logic ----------
@@ -219,7 +299,7 @@ func _scramble_for_level(lv: int) -> int:
 			return 4
 		3:
 			return 7
-	return -1  # all tiles random
+	return -1
 
 
 func _neighbor(c: int, d: int) -> int:
@@ -247,7 +327,6 @@ func _degree(m: int) -> int:
 	return n
 
 
-## Taps still needed on tile i to reach the answer (0..3).
 func _taps_needed(i: int) -> int:
 	for k in 4:
 		if _rotmask(base_mask[i], (rot[i] + k) % 4) == base_mask[i]:
@@ -290,7 +369,6 @@ func _generate_tree() -> Array[int]:
 	return masks
 
 
-## Cells reachable from s through roads that match on both sides, plus the parent of each.
 func _bfs(s: int) -> Dictionary:
 	var order: Array[int] = [s]
 	var parent := {s: -1}
@@ -357,12 +435,22 @@ func _setup_puzzle() -> void:
 				if _rotmask(base_mask[i], r) == base_mask[i]:
 					r = 1
 				rot[i] = r
-		rot[source] = 0  # the main house is fixed and already faces its road
+		rot[source] = 0
 		if not _is_solved():
 			break
 
 
 # ---------- screens ----------
+
+## Fades to dark, runs cb, then fades back.
+func _fade_to(cb: Callable) -> void:
+	fade.mouse_filter = Control.MOUSE_FILTER_STOP
+	var tw := create_tween()
+	tw.tween_property(fade, "color:a", 1.0, 0.18)
+	tw.tween_callback(cb)
+	tw.tween_property(fade, "color:a", 0.0, 0.28)
+	tw.tween_callback(func(): fade.mouse_filter = Control.MOUSE_FILTER_IGNORE)
+
 
 func _start_game(is_daily: bool) -> void:
 	daily = is_daily
@@ -376,20 +464,9 @@ func _start_game(is_daily: bool) -> void:
 	hud.visible = true
 	home.visible = false
 	board.visible = true
+	rig.rotation.y = 0.0
+	zoom = 1.0
 	_new_level()
-	rig.rotation.y = _short_angle(rig.rotation.y)
-	var tw := create_tween().set_parallel(true)
-	tw.tween_property(rig, "rotation:y", 0.0, 0.7).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
-	tw.tween_property(self, "zoom", 1.0, 0.7).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
-
-
-func _short_angle(a: float) -> float:
-	a = fmod(a, TAU)
-	if a > PI:
-		a -= TAU
-	elif a < -PI:
-		a += TAU
-	return a
 
 
 func _show_menu() -> void:
@@ -403,12 +480,7 @@ func _show_menu() -> void:
 	home.visible = true
 	_frame(HOME_W, HOME_H)
 	zoom = 1.9
-	play_button.text = "PLAY  ·  Level %d" % level
-	if daily_done == _today():
-		daily_button.text = "Daily puzzle: done  ·  streak %d" % daily_streak
-	else:
-		daily_button.text = "Daily puzzle  ·  streak %d" % daily_streak
-	menu_coins.text = "Coins: %d" % coins
+	_retext()
 
 
 func _show_island() -> void:
@@ -418,10 +490,10 @@ func _show_island() -> void:
 	island_ui.visible = true
 	board.visible = false
 	home.visible = true
+	rig.rotation.y = 0.0
 	_frame(HOME_W, HOME_H)
-	var tw := create_tween().set_parallel(true)
-	tw.tween_property(self, "zoom", 1.25, 0.6).set_trans(Tween.TRANS_SINE)
-	_update_island_ui()
+	zoom = 1.25
+	_retext()
 
 
 # ---------- level building ----------
@@ -433,8 +505,10 @@ func _new_level() -> void:
 	tile_meshes.clear()
 	spin_tweens.clear()
 	vis_angle.clear()
+	houses.clear()
 	_setup_puzzle()
 	_best_moves = _min_moves()
+	_building = true
 	for i in GW * GH:
 		_build_tile(i)
 	var frame := _box(Vector3(GW * TILE + 0.3, 0.5, GH * TILE + 0.3), mat_white, Vector3(0, -0.4, 0), board)
@@ -445,12 +519,11 @@ func _new_level() -> void:
 	win_panel.visible = false
 	var tut := not daily and level <= 2
 	tutorial_label.visible = tut
-	if tut:
-		tutorial_label.text = "Tap tiles to turn them.\nConnect every house to the main house!"
+	_retext()
 	_refresh()
+	_building = false
 
 
-## Sizes the island and the camera for a w x h grid of tiles.
 func _frame(w: int, h: int) -> void:
 	view_w = w
 	view_h = h
@@ -488,7 +561,6 @@ func _grass(parent: Node3D) -> void:
 	g.scale = Vector3(TILE * 0.96, TILE, TILE * 0.96)
 
 
-## A narrow road with curbs and lane marks, drawn for the exits in mask m.
 func _road(parent: Node3D, m: int) -> void:
 	var half := TILE / 2.0
 	var hw := ROAD_W / 2.0
@@ -509,7 +581,6 @@ func _road(parent: Node3D, m: int) -> void:
 			var dash := Vector3(0.28, 0.045, 0.06) if is_x else Vector3(0.06, 0.045, 0.28)
 			_box(dash, mat_white, along * (hw + arm_len * 0.55) + Vector3(0, ROAD_Y + 0.005, 0), parent)
 		else:
-			# closed side of the centre square gets a curb
 			var c2 := Vector3(0.07, 0.07, ROAD_W + 0.14) if is_x else Vector3(ROAD_W + 0.14, 0.07, 0.07)
 			_box(c2, mat_curb, along * (hw + 0.035) + Vector3(0, ROAD_Y + 0.02, 0), parent)
 
@@ -523,14 +594,11 @@ func _build_tile(i: int) -> void:
 	_block(pivot, mat_frame)
 	_grass(pivot)
 	var m := base_mask[i]
+	_road(pivot, m)
 	if i == source:
-		_road(pivot, m)
 		_build_main_house(pivot, m)
 	elif _degree(m) == 1:
-		_road(pivot, m)
-		_build_house(pivot, m)
-	else:
-		_road(pivot, m)
+		_build_house(pivot, m, i)
 	pivots.append(pivot)
 	var list: Array = []
 	_collect_meshes(pivot, list)
@@ -546,31 +614,87 @@ func _exit_dir(m: int) -> int:
 	return 0
 
 
+## Light walls and a coloured roof on a Kenney building. Returns its materials.
+func _paint_building(node: Node3D, name: String, roof_color: Color, roof_mat: Material = null) -> Dictionary:
+	var mats: Array = []
+	var parts: Array = []
+	_collect_meshes(node, parts)
+	for mi in parts:
+		var m3 := mi as MeshInstance3D
+		var src := m3.mesh.surface_get_material(0) if m3.mesh and m3.mesh.get_surface_count() > 0 else null
+		var tex: Texture2D = null
+		if src is BaseMaterial3D:
+			tex = (src as BaseMaterial3D).albedo_texture
+		var sm := ShaderMaterial.new()
+		sm.shader = house_shader
+		sm.set_shader_parameter("tex", tex)
+		m3.material_override = sm
+		mats.append(sm)
+	var h: float = HEIGHTS.get(name, 1.0) * node.scale.y
+	var foot := node.scale.x
+	var rm: Material = roof_mat
+	if rm == null:
+		rm = _mat(roof_color)
+	var holder := node.get_parent() as Node3D
+	var base := node.position
+	var r1 := _box(Vector3(0.94 * foot, 0.12, 0.94 * foot), rm, base + Vector3(0, h + 0.05, 0), holder)
+	var r2 := _box(Vector3(0.62 * foot, 0.1, 0.62 * foot), rm, base + Vector3(0, h + 0.15, 0), holder)
+	return {"mats": mats, "roof": rm, "color": roof_color, "top": h, "parts": [r1, r2]}
+
+
 ## An ordinary house at a dead end, facing its road.
-func _build_house(pivot: Node3D, m: int) -> void:
+func _build_house(pivot: Node3D, m: int, i: int) -> void:
 	var holder := Node3D.new()
 	pivot.add_child(holder)
-	holder.rotation.y = -PI / 2.0 * _exit_dir(m)  # local frame where the exit points north
+	holder.rotation.y = -PI / 2.0 * _exit_dir(m)
 	var name: String = HOUSES[rng.randi_range(0, HOUSES.size() - 1)]
 	var house := _model(name, holder, Vector3(0, 0.1, TILE * 0.17), PI, TILE * 0.72)
-	# Wide but low, so houses stand out without hiding the roads behind them.
 	house.scale.y = TILE * (0.62 if name == "building-small-a" or name == "building-small-d" else 0.42)
-	_add_smoke(house, Vector3(0.25, 1.5, 0.2))
+	var color: Color = ROOF_COLORS[houses.size() % ROOF_COLORS.size()]
+	var rec := _paint_building(house, name, color)
+	rec["node"] = holder
+	rec["smoke"] = _add_smoke(holder, Vector3(0.3, rec["top"] + 0.3, TILE * 0.17))
+	rec["on"] = true
+	houses[i] = rec
+	_set_house(rec, false, false)
 
 
-## The main house: the road network starts here. It cannot be turned.
+## Grey and quiet until connected; then colour, a hop, a sound and smoke.
+func _set_house(rec: Dictionary, on: bool, animate: bool) -> void:
+	if rec["on"] == on:
+		return
+	rec["on"] = on
+	var g := 0.0 if on else 1.0
+	var roof_col: Color = rec["color"] if on else Color(0.36, 0.38, 0.41)
+	if animate:
+		var tw := create_tween().set_parallel(true)
+		for sm in rec["mats"]:
+			tw.tween_property(sm, "shader_parameter/grey", g, 0.3)
+		tw.tween_property(rec["roof"], "albedo_color", roof_col, 0.3)
+		if on:
+			var n: Node3D = rec["node"]
+			var hop := create_tween()
+			hop.tween_property(n, "position:y", 0.45, 0.12).set_ease(Tween.EASE_OUT)
+			hop.tween_property(n, "position:y", 0.0, 0.3).set_trans(Tween.TRANS_BOUNCE).set_ease(Tween.EASE_OUT)
+			snd_link.pitch_scale = rng.randf_range(1.0, 1.25)
+			snd_link.play()
+	else:
+		for sm in rec["mats"]:
+			(sm as ShaderMaterial).set_shader_parameter("grey", g)
+		(rec["roof"] as StandardMaterial3D).albedo_color = roof_col
+	(rec["smoke"] as CPUParticles3D).emitting = on
+
+
 func _build_main_house(pivot: Node3D, m: int) -> void:
 	var holder := Node3D.new()
 	pivot.add_child(holder)
 	holder.rotation.y = -PI / 2.0 * _exit_dir(m)
 	var scl := TILE * 0.78
 	var mh := _model("building-small-b", holder, Vector3(0, 0.1, TILE * 0.13), PI, scl)
-	var sy := TILE * 0.5
-	mh.scale.y = sy
-	var roof := 1.62 * sy + 0.1
-	_box(Vector3(0.86 * scl, 0.1, 0.86 * scl), mat_flag, Vector3(0, roof + 0.02, TILE * 0.13), holder)
-	_box(Vector3(0.5 * scl, 0.12, 0.5 * scl), mat_gold, Vector3(0, roof + 0.1, TILE * 0.13), holder)
-	var pole_pos := Vector3(0, roof, TILE * 0.13)
+	mh.scale.y = TILE * 0.5
+	var rec := _paint_building(mh, "building-small-b", Color.WHITE, mat_gold)
+	var roof: float = rec["top"] + 0.1
+	var pole_pos := Vector3(0, roof + 0.1, TILE * 0.13)
 	_box(Vector3(0.06, 1.1, 0.06), mat_white, pole_pos + Vector3(0, 0.55, 0), holder)
 	flag = Node3D.new()
 	holder.add_child(flag)
@@ -587,6 +711,8 @@ func _build_main_house(pivot: Node3D, m: int) -> void:
 	ring.position = Vector3(0, 0.16, 0)
 	ring.scale = Vector3(1, 0.3, 1)
 	holder.add_child(ring)
+	if not _building or true:
+		_add_smoke(holder, Vector3(0.35, roof + 0.35, TILE * 0.13))
 
 
 func _collect_meshes(n: Node, out: Array) -> void:
@@ -604,16 +730,16 @@ func _refresh() -> void:
 		var overlay: Material = mat_glow if lit.has(i) else null
 		for mi in tile_meshes[i]:
 			(mi as MeshInstance3D).material_overlay = overlay
-	level_label.text = "DAILY" if daily else "LEVEL %d" % level
-	moves_label.text = "Moves %d" % moves
-	coins_label.text = "Coins %d" % coins
-	hint_button.text = "Hint (%d)" % hints if hints > 0 else "Hint · %d coins" % HINT_PRICE
+	for i in houses:
+		_set_house(houses[i], lit.has(i), not _building)
+	level_label.text = t("daily_short") if daily else t("level") % level
+	moves_label.text = t("moves") % moves
+	coins_label.text = t("coins") % coins
+	hint_button.text = t("hint") % hints if hints > 0 else t("hint_buy") % HINT_PRICE
 	_update_pointer()
 	if not solved and _is_solved():
 		_on_win()
 
-
-# ---------- tutorial pointer ----------
 
 func _update_pointer() -> void:
 	pointer_tile = -1
@@ -627,7 +753,6 @@ func _update_pointer() -> void:
 
 # ---------- camera ----------
 
-## Frames the current grid so it fills the phone screen.
 func _fit_camera() -> void:
 	if camera == null:
 		return
@@ -639,7 +764,7 @@ func _fit_camera() -> void:
 	var need_w := view_w * TILE + 1.0
 	var need_h := view_h * TILE * sin(pitch) + 1.0
 	var d_w := need_w / (2.0 * tan_h)
-	var d_h := need_h / (2.0 * tan_v * 0.72)  # keep room for the top and bottom bars
+	var d_h := need_h / (2.0 * tan_v * 0.72)
 	cam_distance = maxf(d_w, d_h)
 	_place_camera()
 
@@ -657,7 +782,6 @@ func _place_camera() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if solved or mode != "game":
 		return
-	# Touch is emulated as a mouse click by default, so one handler covers both.
 	if not (event is InputEventMouseButton):
 		return
 	var mb := event as InputEventMouseButton
@@ -682,6 +806,7 @@ func _rotate_tile(i: int, counts: bool) -> void:
 		w.tween_property(pivots[i], "rotation:y", base_angle + 0.12, 0.06)
 		w.tween_property(pivots[i], "rotation:y", base_angle - 0.12, 0.1)
 		w.tween_property(pivots[i], "rotation:y", base_angle, 0.06)
+		_buzz(10)
 		return
 	rot[i] = (rot[i] + 1) % 4
 	if counts:
@@ -699,6 +824,7 @@ func _rotate_tile(i: int, counts: bool) -> void:
 	spin_tweens[i] = tw
 	snd_rotate.pitch_scale = rng.randf_range(0.9, 1.12)
 	snd_rotate.play()
+	_buzz(18)
 	_refresh()
 
 
@@ -743,6 +869,7 @@ func _on_win() -> void:
 	solved = true
 	pointer.visible = false
 	tutorial_label.visible = false
+	_buzz(60)
 	var res := _bfs(source)
 	var order: Array[int] = res["order"]
 	var parent: Dictionary = res["parent"]
@@ -761,42 +888,40 @@ func _on_win() -> void:
 			targets.append(c)
 	targets.shuffle()
 	var start_delay := 0.4 + order.size() * 0.04
-	for t in mini(targets.size(), 3):
+	for k in mini(targets.size(), 3):
 		var path: Array[int] = []
-		var c: int = targets[t]
+		var c: int = targets[k]
 		while c != -1:
 			path.push_front(c)
 			c = parent[c]
-		_drive_truck(path, TRUCKS[t % TRUCKS.size()], start_delay + t * 0.6)
+		_drive_truck(path, TRUCKS[k % TRUCKS.size()], start_delay + k * 0.6)
 
-	# rewards
 	var stars := _stars_for(moves, _best_moves)
 	var reward := 10 + stars * 5
+	var extra := ""
 	if daily:
 		if daily_done != _today():
 			daily_streak = daily_streak + 1 if daily_done == _yesterday() else 1
 			daily_done = _today()
 			reward = 30 + mini(daily_streak, 7) * 5
 			hints += 1
+			extra = "\n" + t("streak") % daily_streak
 		else:
 			reward = 0
-		win_title.text = "Daily puzzle solved!"
-		next_button.text = "Menu"
+		win_title.text = t("win_daily")
+		next_button.text = t("menu")
 	else:
 		level += 1
-		win_title.text = "Island connected!"
-		next_button.text = "Next level"
+		win_title.text = t("win")
+		next_button.text = t("next")
 	coins += reward
 	_save()
 	for c in win_stars.get_children():
 		c.queue_free()
 	for s in 3:
 		win_stars.add_child(StarIcon.new(s < stars))
-	var extra := ""
-	if daily and reward > 0:
-		extra = "\nStreak: %d days  ·  +1 hint" % daily_streak
-	win_info.text = "Moves: %d   ·   +%d coins%s" % [moves, reward, extra]
-	coins_label.text = "Coins %d" % coins
+	win_info.text = (t("win_info") % [moves, reward]) + extra
+	coins_label.text = t("coins") % coins
 	var show_tw := create_tween()
 	show_tw.tween_interval(start_delay + 1.6)
 	show_tw.tween_callback(func():
@@ -805,9 +930,6 @@ func _on_win() -> void:
 		win_panel.pivot_offset = win_panel.size / 2.0
 		create_tween().tween_property(win_panel, "scale", Vector2.ONE, 0.35) \
 			.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT))
-
-
-var _best_moves := 0
 
 
 func _drive_truck(path: Array[int], model: String, delay: float) -> void:
@@ -836,14 +958,15 @@ func _drive_truck(path: Array[int], model: String, delay: float) -> void:
 func _click() -> void:
 	snd_rotate.pitch_scale = 1.3
 	snd_rotate.play()
+	_buzz(12)
 
 
 func _on_next() -> void:
 	_click()
 	if daily:
-		_show_menu()
+		_fade_to(_show_menu)
 	else:
-		_new_level()
+		_fade_to(_new_level)
 
 
 func _on_restart() -> void:
@@ -852,27 +975,27 @@ func _on_restart() -> void:
 		return
 	if daily:
 		rng.seed = hash("tiny-roads-" + _today())
-	_new_level()
+	_fade_to(_new_level)
 
 
 func _on_play() -> void:
 	_click()
-	_start_game(false)
+	_fade_to(func(): _start_game(false))
 
 
 func _on_daily() -> void:
 	_click()
-	_start_game(true)
+	_fade_to(func(): _start_game(true))
 
 
 func _on_menu() -> void:
 	_click()
-	_show_menu()
+	_fade_to(_show_menu)
 
 
 func _on_island() -> void:
 	_click()
-	_show_island()
+	_fade_to(_show_island)
 
 
 func _on_sound() -> void:
@@ -882,10 +1005,59 @@ func _on_sound() -> void:
 	_click()
 
 
+func _on_vibro() -> void:
+	vibro_on = not vibro_on
+	_save()
+	_click()
+	_retext()
+
+
+func _on_lang() -> void:
+	lang = (lang + 1) % LANGS.size()
+	_save()
+	_click()
+	_retext()
+
+
 func _apply_sound() -> void:
 	AudioServer.set_bus_mute(0, not sound_on)
-	if sound_button:
-		sound_button.text = "Sound: ON" if sound_on else "Sound: OFF"
+	_retext()
+
+
+## Puts every text on screen in the chosen language.
+func _retext() -> void:
+	if play_button == null:
+		return
+	subtitle_label.text = t("subtitle")
+	play_button.text = t("play") % level
+	daily_button.text = (t("daily_done") if daily_done == _today() else t("daily")) % daily_streak
+	island_button.text = t("my_island")
+	menu_coins.text = t("coins_menu") % coins
+	_toggle_style(sound_button, t("sound"), sound_on)
+	_toggle_style(vibro_button, t("vibro"), vibro_on)
+	lang_button.text = LANGS[lang]
+	menu_button.text = t("menu")
+	restart_button.text = t("restart")
+	tutorial_label.text = t("tutorial")
+	island_title.text = t("my_island")
+	back_button.text = t("back")
+	if level_label:
+		level_label.text = t("daily_short") if daily else t("level") % level
+		moves_label.text = t("moves") % moves
+		coins_label.text = t("coins") % coins
+		hint_button.text = t("hint") % hints if hints > 0 else t("hint_buy") % HINT_PRICE
+	_update_island_ui()
+
+
+func _toggle_style(b: Button, text: String, on: bool) -> void:
+	b.text = text
+	var bg := Color(1, 1, 1, 0.92) if on else Color(0.55, 0.6, 0.66, 0.85)
+	b.add_theme_stylebox_override("normal", _panel_style(bg, 32))
+	b.add_theme_stylebox_override("hover", _panel_style(bg.lightened(0.08), 32))
+	b.add_theme_stylebox_override("pressed", _panel_style(bg.darkened(0.12), 32))
+	var fg := Color(0.16, 0.3, 0.45) if on else Color(0.95, 0.95, 0.97)
+	for st in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
+		b.add_theme_color_override(st, fg)
 
 
 # ---------- player's own island ----------
@@ -915,25 +1087,31 @@ func _build_home() -> void:
 
 func _home_item(plot: Node3D, i: int, animate: bool) -> void:
 	var name: String = HOME_ITEMS[i]
-	var scl := TILE * (0.8 if name.begins_with("building") else 0.96)
-	var item := _model(name, plot, Vector3(0, 0.1, 0), PI / 2.0 * (i % 4), scl)
-	if name.begins_with("building"):
-		_add_smoke(item, Vector3(0.25, 1.5, 0.2))
+	var is_house := name.begins_with("building")
+	var holder := Node3D.new()
+	plot.add_child(holder)
+	var scl := TILE * (0.72 if is_house else 0.96)
+	var item := _model(name, holder, Vector3(0, 0.1, 0), PI / 2.0 * (i % 4), scl)
+	if is_house:
+		item.scale.y = TILE * 0.5
+		var rec := _paint_building(item, name, ROOF_COLORS[i % ROOF_COLORS.size()])
+		_add_smoke(holder, Vector3(0.3, rec["top"] + 0.35, 0))
 	if animate:
-		item.scale = Vector3.ONE * 0.01
-		create_tween().tween_property(item, "scale", Vector3.ONE * scl, 0.45) \
+		holder.scale = Vector3.ONE * 0.01
+		create_tween().tween_property(holder, "scale", Vector3.ONE, 0.45) \
 			.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 
 func _update_island_ui() -> void:
+	if home_info == null:
+		return
 	if home_built >= HOME_ITEMS.size():
-		home_info.text = "Your island is complete!\nNew islands are coming soon."
+		home_info.text = t("complete")
 		build_button.visible = false
 		return
 	build_button.visible = true
-	var price := _home_price(home_built)
-	home_info.text = "Built %d / %d   ·   Coins %d" % [home_built, HOME_ITEMS.size(), coins]
-	build_button.text = "Build next  ·  %d coins" % price
+	home_info.text = t("built") % [home_built, HOME_ITEMS.size(), coins]
+	build_button.text = t("build") % _home_price(home_built)
 
 
 func _on_build() -> void:
@@ -942,7 +1120,7 @@ func _on_build() -> void:
 	var price := _home_price(home_built)
 	if coins < price:
 		_flash(home_info)
-		home_info.text = "Need %d coins. Solve levels to earn more!" % price
+		home_info.text = t("need") % price
 		return
 	coins -= price
 	var plot: Node3D = home.get_child(home_built)
@@ -950,7 +1128,54 @@ func _on_build() -> void:
 	home_built += 1
 	_save()
 	snd_win.play()
+	_buzz(40)
 	_update_island_ui()
+
+
+# ---------- icon ----------
+
+## Renders the game icon (the main house tile) to PNG files, then quits.
+func _render_icon() -> void:
+	get_viewport().transparent_bg = true
+	env.background_mode = Environment.BG_CLEAR_COLOR
+	island_sand.visible = false
+	island_earth.visible = false
+	for c in get_children():
+		if c is MeshInstance3D and c.material_override == water:
+			c.visible = false
+	GW = 1
+	GH = 1
+	board = Node3D.new()
+	add_child(board)
+	var pivot := Node3D.new()
+	board.add_child(pivot)
+	_box(Vector3(TILE, 0.6, TILE), mat_earth, Vector3(0, -0.31, 0), pivot)
+	_grass(pivot)
+	_road(pivot, 4)
+	_build_main_house(pivot, 4)
+	pivot.rotation.y = deg_to_rad(-35)
+	camera = Camera3D.new()
+	camera.fov = 30
+	add_child(camera)
+	camera.make_current()
+	camera.position = Vector3(0, 6.6, 8.3)
+	camera.look_at(Vector3(0, 0.95, 0), Vector3.UP)
+	var parts: Array = []
+	_find_particles(board, parts)
+	for p in parts:
+		(p as Node3D).visible = false
+	for _i in 8:
+		await get_tree().process_frame
+	var img := get_viewport().get_texture().get_image()
+	img.save_png("res://build_icon_fg.png")
+	get_tree().quit()
+
+
+func _find_particles(n: Node, out: Array) -> void:
+	if n is CPUParticles3D:
+		out.append(n)
+	for c in n.get_children():
+		_find_particles(c, out)
 
 
 # ---------- assets and materials ----------
@@ -962,7 +1187,14 @@ func _load_assets() -> void:
 		models[n] = load("res://assets/city/%s.glb" % n)
 	for n in TRUCKS:
 		models[n] = load("res://assets/vehicles/%s.glb" % n)
-	font = load("res://assets/fonts/lilita_one_regular.ttf")
+	var lilita: FontFile = load("res://assets/fonts/lilita_one_regular.ttf")
+	var nunito: FontFile = load("res://assets/fonts/Nunito.ttf")
+	var heavy := FontVariation.new()
+	heavy.base_font = nunito
+	heavy.variation_opentype = {TextServerManager.get_primary_interface().name_to_tag("wght"): 900}
+	lilita.fallbacks = [heavy]
+	font = lilita
+	house_shader = load("res://house.gdshader")
 
 
 func _mat(c: Color, rough := 0.9) -> StandardMaterial3D:
@@ -982,10 +1214,11 @@ func _make_materials() -> void:
 	mat_flag = _mat(Color(0.9, 0.2, 0.2))
 	mat_asphalt = _mat(Color(0.27, 0.28, 0.31))
 	mat_curb = _mat(Color(0.86, 0.86, 0.84))
-	mat_gold = _mat(Color(1.0, 0.8, 0.25))
+	mat_gold = _mat(Color(0.95, 0.62, 0.02), 0.45)
+	mat_gold.metallic = 0.3
 	mat_gold.emission_enabled = true
-	mat_gold.emission = Color(1.0, 0.75, 0.2)
-	mat_gold.emission_energy_multiplier = 0.6
+	mat_gold.emission = Color(0.9, 0.55, 0.05)
+	mat_gold.emission_energy_multiplier = 0.25
 	mat_smoke = _mat(Color(0.92, 0.92, 0.95))
 	mat_smoke.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat_smoke.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -994,7 +1227,7 @@ func _make_materials() -> void:
 	mat_glow.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat_glow.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat_glow.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	mat_glow.albedo_color = Color(1.0, 0.85, 0.4, 0.12)
+	mat_glow.albedo_color = Color(1.0, 0.85, 0.4, 0.1)
 
 
 func _box(size: Vector3, mat: Material, pos: Vector3, parent: Node) -> MeshInstance3D:
@@ -1012,16 +1245,16 @@ func _box(size: Vector3, mat: Material, pos: Vector3, parent: Node) -> MeshInsta
 
 func _make_world() -> void:
 	var env_node := WorldEnvironment.new()
-	var env := Environment.new()
+	env = Environment.new()
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color(0.1, 0.33, 0.45)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color(0.75, 0.85, 1.0)
-	env.ambient_light_energy = 0.32
+	env.ambient_light_energy = 0.34
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 0.9
+	env.tonemap_exposure = 0.92
 	env.adjustment_enabled = true
-	env.adjustment_saturation = 1.1
+	env.adjustment_saturation = 1.12
 	env.adjustment_contrast = 1.08
 	env_node.environment = env
 	add_child(env_node)
@@ -1061,23 +1294,27 @@ func _make_world() -> void:
 	home = Node3D.new()
 	add_child(home)
 
-	var amb := AudioStreamPlayer.new()
-	var amb_stream: AudioStream = load("res://assets/sounds/ambience.ogg")
-	if amb_stream is AudioStreamOggVorbis:
-		(amb_stream as AudioStreamOggVorbis).loop = true
-	amb.stream = amb_stream
-	amb.volume_db = -18.0
-	amb.autoplay = true
-	add_child(amb)
+	music = AudioStreamPlayer.new()
+	var ms: AudioStream = load("res://assets/sounds/music.ogg")
+	if ms is AudioStreamOggVorbis:
+		(ms as AudioStreamOggVorbis).loop = true
+	music.stream = ms
+	music.volume_db = -9.0
+	music.autoplay = true
+	add_child(music)
 	snd_rotate = AudioStreamPlayer.new()
 	snd_rotate.stream = load("res://assets/sounds/rotate.ogg")
 	add_child(snd_rotate)
 	snd_win = AudioStreamPlayer.new()
 	snd_win.stream = load("res://assets/sounds/placement-c.ogg")
 	add_child(snd_win)
+	snd_link = AudioStreamPlayer.new()
+	snd_link.stream = load("res://assets/sounds/placement-a.ogg")
+	snd_link.volume_db = -3.0
+	add_child(snd_link)
 
 
-func _add_smoke(parent: Node3D, local_pos: Vector3) -> void:
+func _add_smoke(parent: Node3D, local_pos: Vector3) -> CPUParticles3D:
 	var p := CPUParticles3D.new()
 	parent.add_child(p)
 	p.position = local_pos
@@ -1097,17 +1334,17 @@ func _add_smoke(parent: Node3D, local_pos: Vector3) -> void:
 	p.initial_velocity_min = 0.25
 	p.initial_velocity_max = 0.4
 	var curve := Curve.new()
-	curve.add_point(Vector2(0, 0.4))
-	curve.add_point(Vector2(0.5, 1.0))
-	curve.add_point(Vector2(1, 1.4))
+	curve.add_point(Vector2(0, 0.6))
+	curve.add_point(Vector2(0.5, 1.4))
+	curve.add_point(Vector2(1, 2.0))
 	p.scale_amount_curve = curve
 	var grad := Gradient.new()
-	grad.set_color(0, Color(1, 1, 1, 0.8))
+	grad.set_color(0, Color(1, 1, 1, 0.85))
 	grad.set_color(1, Color(1, 1, 1, 0.0))
 	p.color_ramp = grad
+	return p
 
 
-## Seagulls and sailboats on the calm sea.
 func _make_life() -> void:
 	for k in 2:
 		var g := Node3D.new()
@@ -1141,25 +1378,25 @@ func _make_life() -> void:
 
 
 func _process(delta: float) -> void:
-	if rig == null:
+	if rig == null or pointer == null:
 		return
-	var t := Time.get_ticks_msec() / 1000.0
+	var tm := Time.get_ticks_msec() / 1000.0
 	if mode == "menu":
 		rig.rotation.y += delta * 0.12
 	if is_instance_valid(flag):
-		flag.rotation.y = sin(t * 3.0) * 0.35
+		flag.rotation.y = sin(tm * 3.0) * 0.35
 	if pointer.visible and pointer_tile >= 0 and pointer_tile < pivots.size():
 		pointer.position = camera.unproject_position(pivots[pointer_tile].global_position + Vector3(0, 0.2, 0))
-		var s := 1.0 + sin(t * 5.0) * 0.12
+		var s := 1.0 + sin(tm * 5.0) * 0.12
 		pointer.scale = Vector2(s, s)
 	for g in gulls:
 		g["a"] += g["speed"] * delta
 		var n: Node3D = g["node"]
 		var a: float = g["a"]
 		var r: float = g["r"]
-		n.position = Vector3(cos(a) * r, g["h"] + sin(t * 0.8 + r) * 0.3, sin(a) * r)
+		n.position = Vector3(cos(a) * r, g["h"] + sin(tm * 0.8 + r) * 0.3, sin(a) * r)
 		n.rotation.y = -a
-		var flap := sin(t * 7.0 + r) * 0.5
+		var flap := sin(tm * 7.0 + r) * 0.5
 		(g["wl"] as Node3D).rotation.z = flap
 		(g["wr"] as Node3D).rotation.z = -flap
 	for b in boats:
@@ -1168,10 +1405,10 @@ func _process(delta: float) -> void:
 		var a: float = b["a"]
 		var r: float = b["r"]
 		var p := Vector3(cos(a) * r, -0.72, sin(a) * r)
-		p.y += sin(p.x * 0.55 + t * 1.1) * 0.07 + sin(p.z * 0.75 - t * 0.85) * 0.06
+		p.y += sin(p.x * 0.55 + tm * 1.1) * 0.07 + sin(p.z * 0.75 - tm * 0.85) * 0.06
 		n.position = p
 		n.rotation.y = -a
-		n.rotation.z = sin(t * 1.3 + r) * 0.06
+		n.rotation.z = sin(tm * 1.3 + r) * 0.06
 
 
 func _confetti() -> void:
@@ -1215,8 +1452,8 @@ func _panel_style(bg: Color, radius := 28) -> StyleBoxFlat:
 	var s := StyleBoxFlat.new()
 	s.bg_color = bg
 	s.set_corner_radius_all(radius)
-	s.content_margin_left = 24
-	s.content_margin_right = 24
+	s.content_margin_left = 20
+	s.content_margin_right = 20
 	s.content_margin_top = 12
 	s.content_margin_bottom = 12
 	s.shadow_color = Color(0, 0, 0, 0.18)
@@ -1246,6 +1483,7 @@ func _button(text: String, bg: Color, size: int, min_size: Vector2, cb: Callable
 	var b := Button.new()
 	b.text = text
 	b.custom_minimum_size = min_size
+	b.clip_text = true
 	b.add_theme_font_override("font", font)
 	b.add_theme_font_size_override("font_size", size)
 	var fg := Color.WHITE if bg.get_luminance() < 0.7 else Color(0.16, 0.3, 0.45)
@@ -1263,7 +1501,7 @@ func _chip(text: String) -> Array:
 	var p := PanelContainer.new()
 	p.add_theme_stylebox_override("panel", _panel_style(Color(1, 1, 1, 0.92)))
 	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var l := _label(text, 38, Color(0.16, 0.3, 0.45))
+	var l := _label(text, 34, Color(0.16, 0.3, 0.45))
 	p.add_child(l)
 	return [p, l]
 
@@ -1292,77 +1530,78 @@ func _make_ui() -> void:
 
 	var top := HBoxContainer.new()
 	top.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
-	top.offset_left = 22
-	top.offset_right = -22
+	top.offset_left = 20
+	top.offset_right = -20
 	top.offset_top = 56
 	top.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	top.add_theme_constant_override("separation", 12)
+	top.add_theme_constant_override("separation", 10)
 	hud.add_child(top)
-	var a := _chip("LEVEL 1")
+	var a := _chip("")
 	level_label = a[1]
 	top.add_child(a[0])
 	var gap := Control.new()
 	gap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	top.add_child(gap)
-	var b := _chip("Coins 0")
+	var b := _chip("")
 	coins_label = b[1]
 	coins_label.add_theme_color_override("font_color", Color(0.85, 0.55, 0.05))
 	top.add_child(b[0])
-	var c := _chip("Moves 0")
+	var c := _chip("")
 	moves_label = c[1]
 	top.add_child(c[0])
 
-	tutorial_label = _outlined("", 34)
+	tutorial_label = _outlined("", 32)
 	tutorial_label.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
 	tutorial_label.offset_top = 124
 	tutorial_label.offset_left = 20
 	tutorial_label.offset_right = -20
+	tutorial_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	tutorial_label.visible = false
 	hud.add_child(tutorial_label)
 
 	var bottom := HBoxContainer.new()
 	bottom.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
-	bottom.offset_left = 22
-	bottom.offset_right = -22
+	bottom.offset_left = 20
+	bottom.offset_right = -20
 	bottom.offset_top = -150
 	bottom.offset_bottom = -50
-	bottom.add_theme_constant_override("separation", 16)
+	bottom.add_theme_constant_override("separation", 14)
 	bottom.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.add_child(bottom)
-	var mb := _button("Menu", Color(1, 1, 1, 0.92), 38, Vector2(0, 96), _on_menu)
-	mb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bottom.add_child(mb)
-	hint_button = _button("Hint (3)", Color(1.0, 0.72, 0.2), 38, Vector2(0, 96), _on_hint)
+	menu_button = _button("", Color(1, 1, 1, 0.92), 34, Vector2(0, 96), _on_menu)
+	menu_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bottom.add_child(menu_button)
+	hint_button = _button("", Color(1.0, 0.72, 0.2), 34, Vector2(0, 96), _on_hint)
 	hint_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	hint_button.size_flags_stretch_ratio = 1.4
+	hint_button.size_flags_stretch_ratio = 1.5
 	bottom.add_child(hint_button)
-	var rb := _button("Restart", Color(1, 1, 1, 0.92), 38, Vector2(0, 96), _on_restart)
-	rb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bottom.add_child(rb)
+	restart_button = _button("", Color(1, 1, 1, 0.92), 34, Vector2(0, 96), _on_restart)
+	restart_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bottom.add_child(restart_button)
 
 	var center := CenterContainer.new()
 	_full(center)
 	hud.add_child(center)
 	win_panel = PanelContainer.new()
 	var ws := _panel_style(Color(1, 1, 1, 0.97), 40)
-	ws.content_margin_left = 50
-	ws.content_margin_right = 50
-	ws.content_margin_top = 36
-	ws.content_margin_bottom = 36
+	ws.content_margin_left = 44
+	ws.content_margin_right = 44
+	ws.content_margin_top = 34
+	ws.content_margin_bottom = 34
 	win_panel.add_theme_stylebox_override("panel", ws)
 	center.add_child(win_panel)
 	var vb := VBoxContainer.new()
 	vb.add_theme_constant_override("separation", 16)
 	win_panel.add_child(vb)
-	win_title = _label("Island connected!", 58, Color(0.95, 0.55, 0.2))
+	win_title = _label("", 54, Color(0.95, 0.55, 0.2))
 	vb.add_child(win_title)
 	win_stars = HBoxContainer.new()
 	win_stars.alignment = BoxContainer.ALIGNMENT_CENTER
 	vb.add_child(win_stars)
-	win_info = _label("", 36, Color(0.3, 0.38, 0.45))
+	win_info = _label("", 34, Color(0.3, 0.38, 0.45))
 	vb.add_child(win_info)
-	next_button = _button("Next level", Color(0.36, 0.75, 0.35), 48, Vector2(420, 110), _on_next)
+	next_button = _button("", Color(0.36, 0.75, 0.35), 46, Vector2(420, 110), _on_next)
 	vb.add_child(next_button)
 	win_panel.visible = false
 
@@ -1372,54 +1611,73 @@ func _make_ui() -> void:
 	root.add_child(menu)
 	var mv := VBoxContainer.new()
 	mv.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	mv.offset_left = 60
-	mv.offset_right = -60
+	mv.offset_left = 50
+	mv.offset_right = -50
 	mv.offset_top = 150
-	mv.offset_bottom = -110
+	mv.offset_bottom = -90
 	mv.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	mv.add_theme_constant_override("separation", 24)
+	mv.add_theme_constant_override("separation", 22)
 	menu.add_child(mv)
 	mv.add_child(_outlined("Tiny Roads", 130))
-	mv.add_child(_outlined("Connect the island", 44))
-	menu_coins = _outlined("Coins: 0", 40)
+	subtitle_label = _outlined("", 44)
+	mv.add_child(subtitle_label)
+	menu_coins = _outlined("", 40)
 	menu_coins.add_theme_color_override("font_color", Color(1.0, 0.85, 0.3))
 	mv.add_child(menu_coins)
 	var spacer := Control.new()
 	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	mv.add_child(spacer)
-	play_button = _button("PLAY", Color(0.36, 0.75, 0.35), 60, Vector2(0, 140), _on_play)
+	play_button = _button("", Color(0.36, 0.75, 0.35), 54, Vector2(0, 136), _on_play)
 	mv.add_child(play_button)
-	daily_button = _button("Daily puzzle", Color(1.0, 0.72, 0.2), 40, Vector2(0, 104), _on_daily)
+	daily_button = _button("", Color(1.0, 0.72, 0.2), 36, Vector2(0, 100), _on_daily)
 	mv.add_child(daily_button)
-	mv.add_child(_button("My island", Color(0.35, 0.62, 0.9), 40, Vector2(0, 104), _on_island))
-	sound_button = _button("Sound: ON", Color(1, 1, 1, 0.92), 36, Vector2(0, 90), _on_sound)
-	mv.add_child(sound_button)
-	_apply_sound()
+	island_button = _button("", Color(0.35, 0.62, 0.9), 40, Vector2(0, 100), _on_island)
+	mv.add_child(island_button)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 14)
+	mv.add_child(row)
+	sound_button = _button("", Color(1, 1, 1, 0.92), 32, Vector2(0, 90), _on_sound)
+	sound_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(sound_button)
+	vibro_button = _button("", Color(1, 1, 1, 0.92), 32, Vector2(0, 90), _on_vibro)
+	vibro_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(vibro_button)
+	lang_button = _button("", Color(0.35, 0.62, 0.9), 34, Vector2(130, 90), _on_lang)
+	row.add_child(lang_button)
 
 	# --- my island ---
 	island_ui = Control.new()
 	_full(island_ui)
 	root.add_child(island_ui)
-	var it := _outlined("My island", 84)
-	it.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
-	it.offset_top = 70
-	island_ui.add_child(it)
+	island_title = _outlined("", 80)
+	island_title.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	island_title.offset_top = 70
+	island_ui.add_child(island_title)
 	var iv := VBoxContainer.new()
 	iv.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
 	iv.offset_left = 40
 	iv.offset_right = -40
-	iv.offset_top = -390
+	iv.offset_top = -400
 	iv.offset_bottom = -50
 	iv.add_theme_constant_override("separation", 18)
 	iv.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	island_ui.add_child(iv)
-	home_info = _outlined("", 38)
+	home_info = _outlined("", 36)
+	home_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	iv.add_child(home_info)
-	build_button = _button("Build next", Color(0.36, 0.75, 0.35), 46, Vector2(0, 120), _on_build)
+	build_button = _button("", Color(0.36, 0.75, 0.35), 44, Vector2(0, 120), _on_build)
 	iv.add_child(build_button)
-	iv.add_child(_button("Back", Color(1, 1, 1, 0.92), 40, Vector2(0, 96), _on_menu))
+	back_button = _button("", Color(1, 1, 1, 0.92), 40, Vector2(0, 96), _on_menu)
+	iv.add_child(back_button)
 	island_ui.visible = false
+
+	# --- fade overlay for screen changes ---
+	fade = ColorRect.new()
+	_full(fade)
+	fade.color = Color(SEA_DARK, 0.0)
+	root.add_child(fade)
+	_apply_sound()
 
 
 # ---------- headless check ----------
@@ -1428,7 +1686,7 @@ func _selftest() -> void:
 	var ok := true
 	for lv in [1, 2, 3, 5, 10]:
 		level = lv
-		for t in 200:
+		for k in 200:
 			_setup_puzzle()
 			if _min_moves() <= 0:
 				ok = false
@@ -1442,7 +1700,6 @@ func _selftest() -> void:
 				print("FAIL: answer not solved")
 				break
 			rot.assign(saved)
-			# tapping every tile the needed number of times must solve it
 			for i in GW * GH:
 				rot[i] = (rot[i] + _taps_needed(i)) % 4
 			if not _is_solved():
@@ -1454,4 +1711,8 @@ func _selftest() -> void:
 	if GW != 4 or GH != 7:
 		ok = false
 		print("FAIL: daily size")
+	for key in TEXT:
+		if (TEXT[key] as Array).size() != LANGS.size():
+			ok = false
+			print("FAIL: missing translation ", key)
 	print("SELFTEST ", "OK" if ok else "FAILED")

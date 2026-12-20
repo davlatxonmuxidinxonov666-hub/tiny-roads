@@ -19,3 +19,5 @@ godot --headless -- --selftest
 
 - 3D models and sounds: [Kenney](https://kenney.nl) Starter Kits (CC0)
 - Font: Lilita One by Juan Montoreano (SIL Open Font License, see `assets/fonts/license.txt`)
+- Font fallback for Cyrillic: Nunito (SIL Open Font License, see `assets/fonts/Nunito-OFL.txt`)
+- Music: original track generated for this game

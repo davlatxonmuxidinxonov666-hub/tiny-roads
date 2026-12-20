@@ -1,3 +1,4 @@
 .godot/
 build/
 *.keystore
+build_icon_fg.png
