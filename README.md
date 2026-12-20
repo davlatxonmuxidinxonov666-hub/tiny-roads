@@ -14,3 +14,8 @@ The APK is attached to a new release under **Releases**.
 ```
 godot --headless -- --selftest
 ```
+
+## Credits
+
+- 3D models and sounds: [Kenney](https://kenney.nl) Starter Kits (CC0)
+- Font: Lilita One by Juan Montoreano (SIL Open Font License, see `assets/fonts/license.txt`)
