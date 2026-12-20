@@ -4,7 +4,7 @@ render_mode cull_disabled, shadows_disabled;
 uniform vec3 deep_color : source_color = vec3(0.1, 0.33, 0.45);
 uniform vec3 shallow_color : source_color = vec3(0.3, 0.62, 0.64);
 uniform vec3 foam_color : source_color = vec3(1.0, 1.0, 1.0);
-uniform float island_half = 6.6;
+uniform vec2 island_half = vec2(6.6, 6.6);
 
 varying vec3 world_pos;
 
@@ -25,7 +25,7 @@ void vertex() {
 }
 
 void fragment() {
-	vec2 q = abs(world_pos.xz) - vec2(island_half);
+	vec2 q = abs(world_pos.xz) - island_half;
 	float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
 	float shore = clamp(1.0 - d / 3.5, 0.0, 1.0);
 	vec3 col = mix(deep_color, shallow_color, shore * shore);
