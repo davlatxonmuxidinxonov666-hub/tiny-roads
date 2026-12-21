@@ -4,22 +4,23 @@ extends Node3D
 const TILE := 2.0
 # Directions: 0 = north (-z), 1 = east (+x), 2 = south (+z), 3 = west (-x)
 const DIRS := [Vector2i(0, -1), Vector2i(1, 0), Vector2i(0, 1), Vector2i(-1, 0)]
-const HOUSES := ["building-small-a", "building-small-b", "building-small-c", "building-small-d"]
-## Model heights (in model units) so a roof can sit on top.
-const HEIGHTS := {"building-small-a": 0.95, "building-small-b": 1.6265, "building-small-c": 1.75,
-	"building-small-d": 1.0, "building-garage": 0.55}
-const ROOF_COLORS := [Color(0.08, 0.3, 0.85), Color(0.1, 0.55, 0.15), Color(0.42, 0.14, 0.72), Color(0.95, 0.38, 0.02)]
+const ROOF_COLORS := [Color(0.27, 0.52, 0.88), Color(0.93, 0.36, 0.32), Color(0.62, 0.42, 0.84), Color(0.98, 0.55, 0.2)]
+const WALL_COLORS := [Color(1.0, 0.95, 0.85), Color(0.98, 0.9, 0.78), Color(0.95, 0.94, 0.92), Color(1.0, 0.92, 0.88)]
+const GRASS_A := Color(0.53, 0.78, 0.33)
+const GRASS_B := Color(0.49, 0.74, 0.31)
+const FLOWERS := [Color(1, 1, 1), Color(1.0, 0.85, 0.3), Color(1.0, 0.55, 0.65)]
 const TRUCKS := ["vehicle-truck-red", "vehicle-truck-yellow", "vehicle-truck-green", "vehicle-truck-purple"]
 const CAM_PITCH := 68.0
 const SAVE_PATH := "user://save.cfg"
-const ROAD_W := 0.8
-const ROAD_Y := 0.125
+const TOP := 0.1            # height of the tile surface
+const TRACE_PATH := "user://trace.log"
 const HINT_PRICE := 30
 const HOME_W := 4
-const HOME_H := 3
-const HOME_ITEMS := ["grass-trees", "building-small-a", "grass-trees-tall", "pavement-fountain",
-	"building-small-b", "grass-trees", "building-small-c", "building-garage",
-	"grass-trees-tall", "building-small-d", "pavement", "pavement-fountain"]
+const HOME_H := 4
+const HOME_GIFT := 4        # the first row is there from the start
+const HOME_ITEMS := ["trees", "main", "house", "pines",
+	"trees", "house", "pines", "fountain", "house", "garden", "house", "trees",
+	"pines", "house", "garden", "fountain"]
 const SEA_DARK := Color(0.05, 0.22, 0.34)
 
 ## All texts in three languages.
@@ -52,6 +53,11 @@ const TEXT := {
 	"build": ["Build next  ·  %d coins", "Построить  ·  %d монет", "Qurish  ·  %d tanga"],
 	"need": ["Need %d coins. Solve levels to earn more!", "Нужно %d монет. Проходи уровни!", "%d tanga kerak. Darajalarni o'ting!"],
 	"complete": ["Your island is complete!\nNew islands are coming soon.", "Остров построен!\nСкоро новые острова.", "Orol qurib bo'lindi!\nTez orada yangi orollar."],
+	"crash": ["Last time the game closed unexpectedly", "В прошлый раз игра закрылась сама", "O'tgan safar o'yin o'zi yopilib qoldi"],
+	"crash_note": ["Please send this text to the developer:", "Отправь этот текст разработчику:", "Bu matnni dasturchiga yuboring:"],
+	"copy": ["Copy", "Скопировать", "Nusxa olish"],
+	"copied": ["Copied", "Скопировано", "Nusxa olindi"],
+	"close": ["Close", "Закрыть", "Yopish"],
 	"back": ["Back", "Назад", "Orqaga"],
 }
 const LANGS := ["EN", "RU", "UZ"]
@@ -62,7 +68,9 @@ var base_mask: Array[int] = []
 var rot: Array[int] = []
 var vis_angle: Array[float] = []
 var pivots: Array[Node3D] = []
-var tile_meshes: Array = []
+var tile_mats: Array[ShaderMaterial] = []
+var tile_lit: Array[bool] = []
+var lit_tweens: Array = []
 var spin_tweens: Array = []
 var houses := {}             # tile index -> house record
 var source := 0
@@ -87,22 +95,24 @@ var daily_done := ""
 var daily_streak := 0
 
 var models := {}
-var house_shaders := {}      # texture -> nothing; we keep one shader resource
 var house_shader: Shader
+var tile_shader: Shader
+var house_meshes := {}      # house look -> ready mesh, shared by all levels
+var win_tween: Tween
+var trace: FileAccess
+var trace_timer := 0.0
 var rig: Node3D
 var camera: Camera3D
 var cam_distance := 12.0
-var zoom := 1.0:
-	set(v):
-		zoom = v
-		if camera:
-			_place_camera()
 var view_w := 3
 var view_h := 6
 var board: Node3D
 var home: Node3D
+var home_plots: Array[Node3D] = []
+var sun: DirectionalLight3D
 var island_sand: MeshInstance3D
 var island_earth: MeshInstance3D
+var island_grass: MeshInstance3D
 var water: ShaderMaterial
 var env: Environment
 
@@ -144,17 +154,12 @@ var snd_win: AudioStreamPlayer
 var snd_link: AudioStreamPlayer
 
 var mat_earth: StandardMaterial3D
-var mat_earth_dark: StandardMaterial3D
 var mat_sand: StandardMaterial3D
-var mat_glow: StandardMaterial3D
+var mat_grass: StandardMaterial3D
+var mat_paint: ShaderMaterial
 var mat_white: StandardMaterial3D
-var mat_wood: StandardMaterial3D
 var mat_smoke: StandardMaterial3D
-var mat_frame: StandardMaterial3D
 var mat_flag: StandardMaterial3D
-var mat_gold: StandardMaterial3D
-var mat_asphalt: StandardMaterial3D
-var mat_curb: StandardMaterial3D
 var flag: Node3D
 
 var gulls: Array = []
@@ -196,6 +201,8 @@ func _ready() -> void:
 		get_tree().quit()
 		return
 	demo_win = "--demo-win" in args
+	Engine.max_fps = 60
+	var crash := _open_trace()
 	_load_save()
 	if "--fresh" in args:
 		level = 1
@@ -230,6 +237,8 @@ func _ready() -> void:
 		_show_island()
 	else:
 		_show_menu()
+	if crash != "":
+		_show_crash(crash)
 	fade.color.a = 1.0
 	create_tween().tween_property(fade, "color:a", 0.0, 0.5)
 
@@ -278,6 +287,47 @@ func _yesterday() -> String:
 func _buzz(ms: int) -> void:
 	if vibro_on:
 		Input.vibrate_handheld(ms)
+
+
+# ---------- crash journal ----------
+
+## Every important step is written to a file at once. If the game dies, the next
+## start finds a journal without a proper ending and returns its last lines.
+func _open_trace() -> String:
+	var crash := ""
+	if FileAccess.file_exists(TRACE_PATH):
+		var lines := FileAccess.get_file_as_string(TRACE_PATH).strip_edges().split("\n")
+		var last := lines[lines.size() - 1]
+		if lines.size() > 1 and not last.ends_with("PAUSED") and not last.ends_with("CLOSED"):
+			crash = lines[0] + "\n" + "\n".join(lines.slice(maxi(1, lines.size() - 12)))
+	trace = FileAccess.open(TRACE_PATH, FileAccess.WRITE)
+	_log("v%s | %s | Android %s | %s" % [ProjectSettings.get_setting("application/config/version", "?"),
+		OS.get_model_name(), OS.get_version(), RenderingServer.get_video_adapter_name()])
+	return crash
+
+
+func _log(what: String) -> void:
+	if trace == null:
+		return
+	trace.store_line("%.1f %s" % [Time.get_ticks_msec() / 1000.0, what])
+	trace.flush()
+
+
+func _log_load() -> void:
+	_log("%s lv%d fps%d draws%d mem%d gpu%d" % [mode, level, Engine.get_frames_per_second(),
+		Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),
+		Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0,
+		Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0])
+
+
+func _notification(what: int) -> void:
+	match what:
+		NOTIFICATION_APPLICATION_PAUSED:
+			_log("PAUSED")
+		NOTIFICATION_APPLICATION_RESUMED:
+			_log("resumed")
+		NOTIFICATION_WM_CLOSE_REQUEST, NOTIFICATION_WM_GO_BACK_REQUEST, NOTIFICATION_EXIT_TREE:
+			_log("CLOSED")
 
 
 # ---------- puzzle logic ----------
@@ -459,18 +509,27 @@ func _start_game(is_daily: bool) -> void:
 	else:
 		rng.randomize()
 	mode = "game"
+	_stop_win()
 	menu.visible = false
 	island_ui.visible = false
 	hud.visible = true
 	home.visible = false
 	board.visible = true
 	rig.rotation.y = 0.0
-	zoom = 1.0
 	_new_level()
+
+
+## The win panel must not pop up after the player has already left the level.
+func _stop_win() -> void:
+	if win_tween and win_tween.is_valid():
+		win_tween.kill()
+	win_panel.visible = false
 
 
 func _show_menu() -> void:
 	mode = "menu"
+	_log("menu")
+	_stop_win()
 	menu.visible = true
 	hud.visible = false
 	island_ui.visible = false
@@ -479,12 +538,12 @@ func _show_menu() -> void:
 	board.visible = false
 	home.visible = true
 	_frame(HOME_W, HOME_H)
-	zoom = 1.9
 	_retext()
 
 
 func _show_island() -> void:
 	mode = "island"
+	_log("island")
 	menu.visible = false
 	hud.visible = false
 	island_ui.visible = true
@@ -492,36 +551,37 @@ func _show_island() -> void:
 	home.visible = true
 	rig.rotation.y = 0.0
 	_frame(HOME_W, HOME_H)
-	zoom = 1.25
 	_retext()
 
 
 # ---------- level building ----------
 
 func _new_level() -> void:
+	_stop_win()
 	for c in board.get_children():
 		c.queue_free()
 	pivots.clear()
-	tile_meshes.clear()
+	tile_mats.clear()
+	tile_lit.clear()
+	lit_tweens.clear()
 	spin_tweens.clear()
 	vis_angle.clear()
 	houses.clear()
 	_setup_puzzle()
+	_log("build level %d daily=%s %dx%d" % [level, daily, GW, GH])
 	_best_moves = _min_moves()
 	_building = true
 	for i in GW * GH:
 		_build_tile(i)
-	var frame := _box(Vector3(GW * TILE + 0.3, 0.5, GH * TILE + 0.3), mat_white, Vector3(0, -0.4, 0), board)
-	frame.name = "Frame"
 	_frame(GW, GH)
 	moves = 0
 	solved = false
-	win_panel.visible = false
 	var tut := not daily and level <= 2
 	tutorial_label.visible = tut
 	_retext()
 	_refresh()
 	_building = false
+	_log("level ready")
 
 
 func _frame(w: int, h: int) -> void:
@@ -529,9 +589,10 @@ func _frame(w: int, h: int) -> void:
 	view_h = h
 	var iw := w * TILE
 	var ih := h * TILE
-	(island_sand.mesh as BoxMesh).size = Vector3(iw + 1.2, 0.5, ih + 1.2)
-	(island_earth.mesh as BoxMesh).size = Vector3(iw + 0.4, 2.0, ih + 0.4)
-	water.set_shader_parameter("island_half", Vector2(iw / 2.0 + 0.6, ih / 2.0 + 0.6))
+	island_grass.mesh = _slab(iw + 0.4, ih + 0.4, 0.3, 0.2)
+	island_earth.mesh = _slab(iw + 0.4, ih + 0.4, 0.3, 0.7)
+	island_sand.mesh = _slab(iw + 1.9, ih + 1.9, 1.1, 0.8)
+	water.set_shader_parameter("island_half", Vector2(iw / 2.0 + 0.95, ih / 2.0 + 0.95))
 	_fit_camera()
 
 
@@ -552,37 +613,130 @@ func _model(name: String, parent: Node3D, pos := Vector3.ZERO, rot_y := 0.0, scl
 	return n
 
 
-func _block(parent: Node3D, mat: Material) -> void:
-	_box(Vector3(TILE - 0.04, 0.6, TILE - 0.04), mat, Vector3(0, -0.31, 0), parent)
+# ---------- low-poly pieces, baked into one mesh ----------
+
+## A piece of a baked mesh: any primitive, where it stands, and its colour.
+func _piece(list: Array, mesh: PrimitiveMesh, pos: Vector3, color: Color, turn := Basis.IDENTITY) -> void:
+	list.append([mesh, Transform3D(turn, pos), color])
 
 
-func _grass(parent: Node3D) -> void:
-	var g := _model("grass", parent)
-	g.scale = Vector3(TILE * 0.96, TILE, TILE * 0.96)
+func _cube(list: Array, size: Vector3, pos: Vector3, color: Color, turn := Basis.IDENTITY) -> void:
+	var bm := BoxMesh.new()
+	bm.size = size
+	_piece(list, bm, pos, color, turn)
 
 
-func _road(parent: Node3D, m: int) -> void:
-	var half := TILE / 2.0
-	var hw := ROAD_W / 2.0
-	var arm_len := half - hw
-	var arm_mid := hw + arm_len / 2.0
-	_box(Vector3(ROAD_W, 0.04, ROAD_W), mat_asphalt, Vector3(0, ROAD_Y, 0), parent)
-	for d in 4:
-		var dv: Vector2i = DIRS[d]
-		var along := Vector3(dv.x, 0, dv.y)
-		var side := Vector3(-dv.y, 0, dv.x)
-		var is_x := dv.x != 0
-		if m & (1 << d):
-			var sz := Vector3(arm_len, 0.04, ROAD_W) if is_x else Vector3(ROAD_W, 0.04, arm_len)
-			_box(sz, mat_asphalt, along * arm_mid + Vector3(0, ROAD_Y, 0), parent)
-			var curb := Vector3(arm_len, 0.07, 0.07) if is_x else Vector3(0.07, 0.07, arm_len)
-			_box(curb, mat_curb, along * arm_mid + side * (hw + 0.035) + Vector3(0, ROAD_Y + 0.02, 0), parent)
-			_box(curb, mat_curb, along * arm_mid - side * (hw + 0.035) + Vector3(0, ROAD_Y + 0.02, 0), parent)
-			var dash := Vector3(0.28, 0.045, 0.06) if is_x else Vector3(0.06, 0.045, 0.28)
-			_box(dash, mat_white, along * (hw + arm_len * 0.55) + Vector3(0, ROAD_Y + 0.005, 0), parent)
+func _ball(list: Array, r: float, pos: Vector3, color: Color, squash := 1.0) -> void:
+	var sm := SphereMesh.new()
+	sm.radius = r
+	sm.height = r * 2.0 * squash
+	sm.radial_segments = 10
+	sm.rings = 5
+	_piece(list, sm, pos, color)
+
+
+func _tube(list: Array, bottom: float, top: float, h: float, pos: Vector3, color: Color, sides := 10) -> void:
+	var cm := CylinderMesh.new()
+	cm.bottom_radius = bottom
+	cm.top_radius = top
+	cm.height = h
+	cm.radial_segments = sides
+	cm.rings = 0
+	_piece(list, cm, pos, color)
+
+
+## Glues all pieces together: one mesh means one draw call on the phone.
+func _bake(list: Array) -> ArrayMesh:
+	var verts := PackedVector3Array()
+	var norms := PackedVector3Array()
+	var cols := PackedColorArray()
+	var idx := PackedInt32Array()
+	for it in list:
+		var arr: Array = (it[0] as PrimitiveMesh).get_mesh_arrays()
+		var xf: Transform3D = it[1]
+		var c: Color = it[2]
+		var from := verts.size()
+		var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+		var n: PackedVector3Array = arr[Mesh.ARRAY_NORMAL]
+		for k in v.size():
+			verts.append(xf * v[k])
+			norms.append(xf.basis * n[k])
+			cols.append(c)
+		for k: int in arr[Mesh.ARRAY_INDEX]:
+			idx.append(from + k)
+	var out := []
+	out.resize(Mesh.ARRAY_MAX)
+	out[Mesh.ARRAY_VERTEX] = verts
+	out[Mesh.ARRAY_NORMAL] = norms
+	out[Mesh.ARRAY_COLOR] = cols
+	out[Mesh.ARRAY_INDEX] = idx
+	var am := ArrayMesh.new()
+	am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, out)
+	return am
+
+
+func _show_mesh(mesh: Mesh, mat: Material, parent: Node3D, shadow := true) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.material_override = mat
+	if not shadow:
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(mi)
+	return mi
+
+
+## Flat slab with rounded corners; its top is at y = 0.
+func _slab(w: float, h: float, r: float, thick: float) -> ArrayMesh:
+	var ring: Array[Vector2] = []
+	for q in 4:
+		var c := Vector2((w / 2.0 - r) * (1 if q == 0 or q == 3 else -1), (h / 2.0 - r) * (1 if q < 2 else -1))
+		for k in 7:
+			var a := (q + k / 6.0) * PI / 2.0
+			ring.append(c + Vector2(cos(a), sin(a)) * r)
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var n := ring.size()
+	for k in n:
+		var a := ring[k]
+		var b := ring[(k + 1) % n]
+		st.set_normal(Vector3.UP)
+		for p in [Vector2.ZERO, a, b]:
+			st.add_vertex(Vector3(p.x, 0, p.y))
+		var e := (b - a).normalized()
+		st.set_normal(Vector3(e.y, 0, -e.x))
+		for p in [Vector3(a.x, 0, a.y), Vector3(a.x, -thick, a.y), Vector3(b.x, 0, b.y),
+				Vector3(b.x, 0, b.y), Vector3(a.x, -thick, a.y), Vector3(b.x, -thick, b.y)]:
+			st.add_vertex(p)
+	return st.commit()
+
+
+# ---------- tiles ----------
+
+## Ground of one tile with its road. Returns the tile's own material.
+func _ground(parent: Node3D, m: int, dark: bool, home_tile: bool, decor: bool) -> ShaderMaterial:
+	var list := []
+	_cube(list, Vector3(TILE, 0.3, TILE), Vector3(0, TOP - 0.15, 0), Color(0.44, 0.67, 0.28))
+	var top := PlaneMesh.new()
+	top.size = Vector2(TILE, TILE)
+	_piece(list, top, Vector3(0, TOP + 0.002, 0), Color(1, 1, 1, 0))
+	if decor:
+		var k := rng.randi_range(0, 3)
+		var at := Vector3(0.76 if k % 2 == 0 else -0.76, TOP, 0.76 if k < 2 else -0.76)
+		if rng.randf() < 0.5:
+			_ball(list, 0.15, at + Vector3(0, 0.05, 0), Color(0.33, 0.6, 0.27), 0.9)
+			_ball(list, 0.1, at + Vector3(-signf(at.x) * 0.13, 0.03, 0.03), Color(0.4, 0.68, 0.3), 0.9)
 		else:
-			var c2 := Vector3(0.07, 0.07, ROAD_W + 0.14) if is_x else Vector3(ROAD_W + 0.14, 0.07, 0.07)
-			_box(c2, mat_curb, along * (hw + 0.035) + Vector3(0, ROAD_Y + 0.02, 0), parent)
+			var fc: Color = FLOWERS[rng.randi_range(0, FLOWERS.size() - 1)]
+			for off in [Vector3(0.08, 0, 0.06), Vector3(-0.09, 0, 0.02), Vector3(0.0, 0, -0.1)]:
+				_ball(list, 0.045, at + off + Vector3(0, 0.05, 0), fc)
+	var mat := ShaderMaterial.new()
+	mat.shader = tile_shader
+	mat.set_shader_parameter("arms", Vector4(m & 1, (m >> 1) & 1, (m >> 2) & 1, (m >> 3) & 1))
+	mat.set_shader_parameter("grass", GRASS_B if dark else GRASS_A)
+	mat.set_shader_parameter("plaza", 1.0 if home_tile else 0.0)
+	mat.set_shader_parameter("lit", 0.0)
+	_show_mesh(_bake(list), mat, parent, false)
+	return mat
 
 
 func _build_tile(i: int) -> void:
@@ -591,18 +745,16 @@ func _build_tile(i: int) -> void:
 	pivot.position = _cell_pos(i)
 	var angle := -PI / 2.0 * rot[i]
 	pivot.rotation.y = angle
-	_block(pivot, mat_frame)
-	_grass(pivot)
 	var m := base_mask[i]
-	_road(pivot, m)
+	var leaf := _degree(m) == 1
+	tile_mats.append(_ground(pivot, m, (i % GW + i / GW) % 2 == 1, i == source, not leaf and rng.randf() < 0.55))
+	tile_lit.append(false)
+	lit_tweens.append(null)
 	if i == source:
 		_build_main_house(pivot, m)
-	elif _degree(m) == 1:
+	elif leaf:
 		_build_house(pivot, m, i)
 	pivots.append(pivot)
-	var list: Array = []
-	_collect_meshes(pivot, list)
-	tile_meshes.append(list)
 	vis_angle.append(angle)
 	spin_tweens.append(null)
 
@@ -614,32 +766,128 @@ func _exit_dir(m: int) -> int:
 	return 0
 
 
-## Light walls and a coloured roof on a Kenney building. Returns its materials.
-func _paint_building(node: Node3D, name: String, roof_color: Color, roof_mat: Material = null) -> Dictionary:
-	var mats: Array = []
-	var parts: Array = []
-	_collect_meshes(node, parts)
-	for mi in parts:
-		var m3 := mi as MeshInstance3D
-		var src := m3.mesh.surface_get_material(0) if m3.mesh and m3.mesh.get_surface_count() > 0 else null
-		var tex: Texture2D = null
-		if src is BaseMaterial3D:
-			tex = (src as BaseMaterial3D).albedo_texture
-		var sm := ShaderMaterial.new()
-		sm.shader = house_shader
-		sm.set_shader_parameter("tex", tex)
-		m3.material_override = sm
-		mats.append(sm)
-	var h: float = HEIGHTS.get(name, 1.0) * node.scale.y
-	var foot := node.scale.x
-	var rm: Material = roof_mat
-	if rm == null:
-		rm = _mat(roof_color)
-	var holder := node.get_parent() as Node3D
-	var base := node.position
-	var r1 := _box(Vector3(0.94 * foot, 0.12, 0.94 * foot), rm, base + Vector3(0, h + 0.05, 0), holder)
-	var r2 := _box(Vector3(0.62 * foot, 0.1, 0.62 * foot), rm, base + Vector3(0, h + 0.15, 0), holder)
-	return {"mats": mats, "roof": rm, "color": roof_color, "top": h, "parts": [r1, r2]}
+## Two sloping roof halves, the ridge runs along z (or along x when turned).
+func _gable(list: Array, w: float, d: float, y: float, rise: float, roof: Color, wall: Color, turned: bool, at := Vector3.ZERO) -> void:
+	var t0 := Basis(Vector3.UP, PI / 2.0) if turned else Basis.IDENTITY
+	var span := w / 2.0 + 0.1
+	var slope := atan2(rise, span)
+	var len := sqrt(span * span + rise * rise)
+	var pm := PrismMesh.new()
+	pm.size = Vector3(w, rise * w / 2.0 / span, d)
+	_piece(list, pm, at + Vector3(0, y + pm.size.y / 2.0, 0), wall, t0)
+	for sgn: float in [-1.0, 1.0]:
+		_cube(list, Vector3(len, 0.08, d + 0.18), at + t0 * Vector3(sgn * span / 2.0, y + rise / 2.0 + 0.02, 0),
+			roof if sgn > 0 else roof.lightened(0.08), t0 * Basis(Vector3.BACK, -sgn * slope))
+	_cube(list, Vector3(0.1, 0.07, d + 0.2), at + Vector3(0, y + rise + 0.04, 0), roof.darkened(0.18), t0)
+
+
+## A small house looking towards -z. Same look = same shared mesh.
+func _house_mesh(kind: int, roof: Color) -> ArrayMesh:
+	var key := "%d-%s" % [kind, roof.to_html()]
+	if house_meshes.has(key):
+		return house_meshes[key]
+	var list := []
+	var wall: Color = WALL_COLORS[kind % WALL_COLORS.size()]
+	var w: float = [1.12, 0.96, 1.16, 1.0][kind]
+	var d: float = [0.84, 1.0, 0.8, 0.96][kind]
+	var h: float = [0.42, 0.5, 0.38, 0.46][kind]
+	_cube(list, Vector3(w + 0.08, 0.08, d + 0.08), Vector3(0, 0.04, 0), Color(0.72, 0.7, 0.68))
+	_cube(list, Vector3(w, h, d), Vector3(0, h / 2.0, 0), wall)
+	match kind:
+		0:
+			_gable(list, d, w, h, 0.4, roof, wall, true)
+		1:
+			_gable(list, w, d, h, 0.42, roof, wall, false)
+		2:
+			_gable(list, d, w, h, 0.36, roof, wall, true)
+			_gable(list, 0.46, d * 0.5 + 0.08, h, 0.28, roof, wall, false, Vector3(0.28, 0, -d * 0.25 - 0.04))
+		3:
+			_tube(list, 0.84, 0.16, 0.42, Vector3(0, h + 0.21, 0), roof, 4)
+			list[-1][1] = Transform3D(Basis(Vector3.UP, PI / 4.0), Vector3(0, h + 0.21, 0))
+			_cube(list, Vector3(0.24, 0.06, 0.24), Vector3(0, h + 0.44, 0), roof.darkened(0.18))
+	_cube(list, Vector3(0.22, 0.3, 0.05), Vector3(0, 0.19, -d / 2.0 - 0.01), Color(0.55, 0.35, 0.22))
+	var glass := Color(0.55, 0.8, 0.95)
+	for x: float in [-w * 0.33, w * 0.33]:
+		for z: float in [-d / 2.0, d / 2.0]:
+			_cube(list, Vector3(0.21, 0.21, 0.04), Vector3(x, 0.26, z), Color.WHITE)
+			_cube(list, Vector3(0.15, 0.15, 0.06), Vector3(x, 0.26, z), glass)
+	for x: float in [-w / 2.0, w / 2.0]:
+		_cube(list, Vector3(0.04, 0.21, 0.21), Vector3(x, 0.26, 0), Color.WHITE)
+		_cube(list, Vector3(0.06, 0.15, 0.15), Vector3(x, 0.26, 0), glass)
+	_cube(list, Vector3(0.15, 0.4, 0.15), Vector3(-0.3, h + 0.32, 0.2), Color(0.8, 0.5, 0.4))
+	_cube(list, Vector3(0.2, 0.06, 0.2), Vector3(-0.3, h + 0.53, 0.2), Color(0.95, 0.92, 0.88))
+	var mesh := _bake(list)
+	house_meshes[key] = mesh
+	return mesh
+
+
+func _main_mesh() -> ArrayMesh:
+	if house_meshes.has("main"):
+		return house_meshes["main"]
+	var list := []
+	var wall := Color(1.0, 0.97, 0.9)
+	var gold := Color(1.0, 0.76, 0.16)
+	_cube(list, Vector3(1.4, 0.1, 1.06), Vector3(0, 0.05, 0), Color(0.78, 0.74, 0.68))
+	_cube(list, Vector3(1.3, 0.56, 0.94), Vector3(0, 0.28, 0), wall)
+	_gable(list, 0.94, 1.3, 0.56, 0.44, gold, wall, true)
+	_cube(list, Vector3(0.56, 0.62, 0.3), Vector3(0, 0.31, -0.5), wall)
+	_gable(list, 0.56, 0.7, 0.6, 0.36, gold, wall, false, Vector3(0, 0, -0.32))
+	_cube(list, Vector3(0.28, 0.36, 0.05), Vector3(0, 0.24, -0.66), Color(0.75, 0.25, 0.2))
+	for x: float in [-0.46, 0.46]:
+		for z: float in [-0.47, 0.47]:
+			_cube(list, Vector3(0.24, 0.26, 0.04), Vector3(x, 0.32, z), Color.WHITE)
+			_cube(list, Vector3(0.17, 0.19, 0.06), Vector3(x, 0.32, z), Color(0.55, 0.8, 0.95))
+	_cube(list, Vector3(0.17, 0.42, 0.17), Vector3(-0.42, 0.92, 0.18), Color(0.8, 0.5, 0.4))
+	_cube(list, Vector3(0.22, 0.06, 0.22), Vector3(-0.42, 1.14, 0.18), Color(0.95, 0.92, 0.88))
+	_cube(list, Vector3(0.06, 0.8, 0.06), Vector3(0, 1.35, 0), Color.WHITE)
+	_ball(list, 0.06, Vector3(0, 1.77, 0), gold)
+	var mesh := _bake(list)
+	house_meshes["main"] = mesh
+	return mesh
+
+
+## Trees, fountain and flower beds for the player's own island.
+func _garden_mesh(kind: String) -> ArrayMesh:
+	if house_meshes.has(kind):
+		return house_meshes[kind]
+	var list := []
+	var bark := Color(0.55, 0.38, 0.25)
+	match kind:
+		"trees":
+			for t3 in [Vector3(-0.42, 0.34, -0.4), Vector3(0.44, 0.4, -0.2), Vector3(-0.2, 0.3, 0.46)]:
+				_tube(list, 0.07, 0.06, 0.4, Vector3(t3.x, 0.2, t3.z), bark, 6)
+				_ball(list, t3.y, Vector3(t3.x, 0.62, t3.z), Color(0.36, 0.64, 0.28), 0.95)
+				_ball(list, t3.y * 0.66, Vector3(t3.x + 0.12, 0.8, t3.z + 0.12), Color(0.42, 0.7, 0.3), 0.95)
+		"pines":
+			for t3 in [Vector3(-0.45, 0.36, -0.42), Vector3(0.42, 0.42, -0.3), Vector3(-0.38, 0.32, 0.45), Vector3(0.45, 0.34, 0.5)]:
+				_tube(list, 0.07, 0.07, 0.3, Vector3(t3.x, 0.12, t3.z), bark, 6)
+				_tube(list, t3.y, 0.1, 0.45, Vector3(t3.x, 0.45, t3.z), Color(0.2, 0.52, 0.36), 9)
+				_tube(list, t3.y * 0.72, 0.0, 0.5, Vector3(t3.x, 0.82, t3.z), Color(0.27, 0.6, 0.4), 9)
+		"fountain":
+			_tube(list, 0.92, 0.92, 0.06, Vector3(0, 0.03, 0), Color(0.93, 0.82, 0.6), 20)
+			_tube(list, 0.62, 0.62, 0.22, Vector3(0, 0.11, 0), Color(0.88, 0.88, 0.9), 16)
+			_tube(list, 0.52, 0.52, 0.02, Vector3(0, 0.225, 0), Color(0.35, 0.75, 0.92), 16)
+			_tube(list, 0.12, 0.08, 0.4, Vector3(0, 0.4, 0), Color(0.88, 0.88, 0.9), 8)
+			_tube(list, 0.1, 0.26, 0.1, Vector3(0, 0.62, 0), Color(0.88, 0.88, 0.9), 12)
+			_ball(list, 0.17, Vector3(0, 0.7, 0), Color(0.6, 0.88, 0.97), 0.7)
+		"garden":
+			for z: float in [-0.5, 0.0, 0.5]:
+				_cube(list, Vector3(1.5, 0.08, 0.3), Vector3(0, 0.04, z), Color(0.55, 0.38, 0.25))
+				for x in 6:
+					_ball(list, 0.1, Vector3(-0.62 + x * 0.25, 0.14, z), FLOWERS[(x + int(z * 2.0) + 3) % 3])
+	var mesh := _bake(list)
+	house_meshes[kind] = mesh
+	return mesh
+
+
+## Puts a house into the world. Returns its record (own material for the grey effect).
+func _place_house(mesh: Mesh, holder: Node3D, z: float) -> Dictionary:
+	var sm := ShaderMaterial.new()
+	sm.shader = house_shader
+	sm.set_shader_parameter("grey", 0.0)
+	var mi := _show_mesh(mesh, sm, holder)
+	mi.position = Vector3(0, TOP, z)
+	return {"mat": sm, "node": holder}
 
 
 ## An ordinary house at a dead end, facing its road.
@@ -647,91 +895,96 @@ func _build_house(pivot: Node3D, m: int, i: int) -> void:
 	var holder := Node3D.new()
 	pivot.add_child(holder)
 	holder.rotation.y = -PI / 2.0 * _exit_dir(m)
-	var name: String = HOUSES[rng.randi_range(0, HOUSES.size() - 1)]
-	var house := _model(name, holder, Vector3(0, 0.1, TILE * 0.17), PI, TILE * 0.72)
-	house.scale.y = TILE * (0.62 if name == "building-small-a" or name == "building-small-d" else 0.42)
-	var color: Color = ROOF_COLORS[houses.size() % ROOF_COLORS.size()]
-	var rec := _paint_building(house, name, color)
-	rec["node"] = holder
-	rec["smoke"] = _add_smoke(holder, Vector3(0.3, rec["top"] + 0.3, TILE * 0.17))
+	var kind := rng.randi_range(0, 3)
+	var rec := _place_house(_house_mesh(kind, ROOF_COLORS[houses.size() % ROOF_COLORS.size()]), holder, 0.2)
+	rec["smoke"] = _add_smoke(holder, Vector3(-0.3, 1.2, 0.4))
 	rec["on"] = true
 	houses[i] = rec
 	_set_house(rec, false, false)
 
 
 ## Grey and quiet until connected; then colour, a hop, a sound and smoke.
-func _set_house(rec: Dictionary, on: bool, animate: bool) -> void:
+func _set_house(rec: Dictionary, on: bool, animate: bool, delay := 0.0) -> void:
 	if rec["on"] == on:
 		return
 	rec["on"] = on
 	var g := 0.0 if on else 1.0
-	var roof_col: Color = rec["color"] if on else Color(0.36, 0.38, 0.41)
-	if animate:
-		var tw := create_tween().set_parallel(true)
-		for sm in rec["mats"]:
-			tw.tween_property(sm, "shader_parameter/grey", g, 0.3)
-		tw.tween_property(rec["roof"], "albedo_color", roof_col, 0.3)
-		if on:
-			var n: Node3D = rec["node"]
-			var hop := create_tween()
-			hop.tween_property(n, "position:y", 0.45, 0.12).set_ease(Tween.EASE_OUT)
-			hop.tween_property(n, "position:y", 0.0, 0.3).set_trans(Tween.TRANS_BOUNCE).set_ease(Tween.EASE_OUT)
-			snd_link.pitch_scale = rng.randf_range(1.0, 1.25)
-			snd_link.play()
-	else:
-		for sm in rec["mats"]:
-			(sm as ShaderMaterial).set_shader_parameter("grey", g)
-		(rec["roof"] as StandardMaterial3D).albedo_color = roof_col
+	var sm: ShaderMaterial = rec["mat"]
+	var n: Node3D = rec["node"]
+	if rec.get("tween") and (rec["tween"] as Tween).is_valid():
+		(rec["tween"] as Tween).kill()
+	n.position.y = 0.0
 	(rec["smoke"] as CPUParticles3D).emitting = on
+	if not animate:
+		sm.set_shader_parameter("grey", g)
+		return
+	# The tween belongs to the house, so it ends together with it.
+	var tw := n.create_tween()
+	rec["tween"] = tw
+	if on:
+		tw.tween_interval(delay + 0.05)
+		tw.tween_callback(func():
+			snd_link.pitch_scale = rng.randf_range(1.0, 1.25)
+			snd_link.play())
+	tw.tween_property(sm, "shader_parameter/grey", g, 0.25)
+	if on:
+		tw.parallel().tween_property(n, "position:y", 0.4, 0.12).set_ease(Tween.EASE_OUT)
+		tw.tween_property(n, "position:y", 0.0, 0.3).set_trans(Tween.TRANS_BOUNCE).set_ease(Tween.EASE_OUT)
 
 
 func _build_main_house(pivot: Node3D, m: int) -> void:
 	var holder := Node3D.new()
 	pivot.add_child(holder)
 	holder.rotation.y = -PI / 2.0 * _exit_dir(m)
-	var scl := TILE * 0.78
-	var mh := _model("building-small-b", holder, Vector3(0, 0.1, TILE * 0.13), PI, scl)
-	mh.scale.y = TILE * 0.5
-	var rec := _paint_building(mh, "building-small-b", Color.WHITE, mat_gold)
-	var roof: float = rec["top"] + 0.1
-	var pole_pos := Vector3(0, roof + 0.1, TILE * 0.13)
-	_box(Vector3(0.06, 1.1, 0.06), mat_white, pole_pos + Vector3(0, 0.55, 0), holder)
+	_place_house(_main_mesh(), holder, 0.1)
+	# The flag always leans towards the player.
 	flag = Node3D.new()
 	holder.add_child(flag)
-	flag.position = pole_pos + Vector3(0.03, 0.9, 0)
-	_box(Vector3(0.72, 0.42, 0.04), mat_flag, Vector3(0.36, 0, 0), flag)
-	var ring := MeshInstance3D.new()
-	var tm := TorusMesh.new()
-	tm.inner_radius = 0.84
-	tm.outer_radius = 0.93
-	tm.rings = 24
-	tm.ring_segments = 6
-	ring.mesh = tm
-	ring.material_override = mat_gold
-	ring.position = Vector3(0, 0.16, 0)
-	ring.scale = Vector3(1, 0.3, 1)
-	holder.add_child(ring)
-	if not _building or true:
-		_add_smoke(holder, Vector3(0.35, roof + 0.35, TILE * 0.13))
+	flag.position = Vector3(0, TOP + 1.6, 0.1)
+	flag.set_meta("base", -holder.rotation.y)
+	flag.rotation.x = -0.8
+	var cloth := _box(Vector3(0.52, 0.32, 0.03), mat_flag, Vector3(0.28, 0, 0), flag)
+	cloth.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_add_smoke(holder, Vector3(-0.42, 1.35, 0.28))
 
 
-func _collect_meshes(n: Node, out: Array) -> void:
-	if n is MeshInstance3D:
-		out.append(n)
-	for c in n.get_children():
-		_collect_meshes(c, out)
+## Paints the connected road gold; new tiles light up one after another.
+func _light_roads(lit: Dictionary, order: Array[int], parent: Dictionary) -> Dictionary:
+	var depth := {}
+	var first := 9999
+	for c in order:
+		depth[c] = 0 if parent[c] < 0 else depth[parent[c]] + 1
+		if not tile_lit[c]:
+			first = mini(first, depth[c])
+	var delays := {}
+	for i in GW * GH:
+		var on := lit.has(i)
+		if on == tile_lit[i]:
+			continue
+		tile_lit[i] = on
+		var old = lit_tweens[i]
+		if old != null and (old as Tween).is_valid():
+			(old as Tween).kill()
+		if _building:
+			tile_mats[i].set_shader_parameter("lit", 1.0 if on else 0.0)
+			continue
+		var tw := pivots[i].create_tween()
+		if on:
+			delays[i] = 0.06 + (depth[i] - first) * 0.055
+			tw.tween_interval(delays[i])
+		tw.tween_property(tile_mats[i], "shader_parameter/lit", 1.0 if on else 0.0, 0.18)
+		lit_tweens[i] = tw
+	return delays
 
 
 func _refresh() -> void:
+	var res := _bfs(source)
 	var lit := {}
-	for c in _connected_from(source):
+	for c in res["order"]:
 		lit[c] = true
-	for i in GW * GH:
-		var overlay: Material = mat_glow if lit.has(i) else null
-		for mi in tile_meshes[i]:
-			(mi as MeshInstance3D).material_overlay = overlay
+	var delays := _light_roads(lit, res["order"], res["parent"])
 	for i in houses:
-		_set_house(houses[i], lit.has(i), not _building)
+		_set_house(houses[i], lit.has(i), not _building, delays.get(i, 0.0))
 	level_label.text = t("daily_short") if daily else t("level") % level
 	moves_label.text = t("moves") % moves
 	coins_label.text = t("coins") % coins
@@ -753,28 +1006,62 @@ func _update_pointer() -> void:
 
 # ---------- camera ----------
 
+## Moves the camera so that the whole island fits between the top and bottom buttons.
 func _fit_camera() -> void:
 	if camera == null:
 		return
 	var vp := get_viewport().get_visible_rect().size
-	var aspect := vp.y / maxf(vp.x, 1.0)
-	var tan_h := tan(deg_to_rad(camera.fov) / 2.0)
-	var tan_v := tan_h * aspect
+	var area := Rect2(10, 150, vp.x - 20, vp.y - 150 - 180)
+	var pts: Array[Vector3] = []
+	var hw := view_w * TILE / 2.0 + 0.25
+	var hh := view_h * TILE / 2.0 + 0.25
+	if mode == "game":
+		area.position.y = 160 if daily or level > 2 else 230
+		area.end.y = vp.y - 175
+		for x: float in [-hw, hw]:
+			for z: float in [-hh, hh]:
+				pts.append(Vector3(x, 0.1, z))
+		pts.append(Vector3(0, 1.1, -hh + 0.5))
+	else:
+		# These islands may turn, so a circle has to fit.
+		area = Rect2(-20, 500, vp.x + 40, vp.y - 500 - 595)
+		if mode == "island":
+			area = Rect2(0, 200, vp.x, vp.y - 200 - 440)
+		for k in 16:
+			pts.append(Vector3(cos(k * TAU / 16.0) * hw * 1.22, 0.2, sin(k * TAU / 16.0) * hh * 1.22))
+	var near := 5.0
+	var far := 120.0
+	for _i in 24:
+		var mid := (near + far) / 2.0
+		var box := _screen_box(pts, mid, vp)
+		if box.size.x <= area.size.x and box.size.y <= area.size.y:
+			far = mid
+		else:
+			near = mid
+	cam_distance = far
 	var pitch := deg_to_rad(CAM_PITCH)
-	var need_w := view_w * TILE + 1.0
-	var need_h := view_h * TILE * sin(pitch) + 1.0
-	var d_w := need_w / (2.0 * tan_h)
-	var d_h := need_h / (2.0 * tan_v * 0.72)
-	cam_distance = maxf(d_w, d_h)
-	_place_camera()
+	var shot := _screen_box(pts, far, vp)
+	var focal := vp.x / 2.0 / tan(deg_to_rad(camera.fov) / 2.0)
+	# Sliding the lens keeps the picture straight while centring the island.
+	camera.position = Vector3(0, sin(pitch), cos(pitch)) * far
+	camera.rotation = Vector3(-pitch, 0, 0)
+	var shift := (area.get_center().y - shot.get_center().y) * far / focal
+	camera.position += camera.basis.y * shift
+	sun.directional_shadow_max_distance = far + maxf(hw, hh) + 4.0
 
 
-func _place_camera() -> void:
+## Where the points land on screen for a camera at distance d.
+func _screen_box(pts: Array[Vector3], d: float, vp: Vector2) -> Rect2:
 	var pitch := deg_to_rad(CAM_PITCH)
-	var d := cam_distance * zoom
-	var target := Vector3(0, 0, 0.02 * d)
-	camera.position = target + Vector3(0, sin(pitch), cos(pitch)) * d
-	camera.look_at(target, Vector3.UP)
+	var focal := vp.x / 2.0 / tan(deg_to_rad(camera.fov) / 2.0)
+	var up := Vector3(0, cos(pitch), -sin(pitch))
+	var back := Vector3(0, sin(pitch), cos(pitch))
+	var box := Rect2()
+	for k in pts.size():
+		var z := d - pts[k].dot(back)
+		var p := vp / 2.0 + Vector2(pts[k].x, -pts[k].dot(up)) * focal / z
+		box = Rect2(p, Vector2.ZERO) if k == 0 else box.expand(p)
+	return box
 
 
 # ---------- input ----------
@@ -801,7 +1088,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _rotate_tile(i: int, counts: bool) -> void:
 	if i == source:
-		var w := create_tween()
+		var w := pivots[i].create_tween()
 		var base_angle := vis_angle[i]
 		w.tween_property(pivots[i], "rotation:y", base_angle + 0.12, 0.06)
 		w.tween_property(pivots[i], "rotation:y", base_angle - 0.12, 0.1)
@@ -816,7 +1103,7 @@ func _rotate_tile(i: int, counts: bool) -> void:
 	if old != null and (old as Tween).is_valid():
 		(old as Tween).kill()
 	var p := pivots[i]
-	var tw := create_tween().set_parallel(true)
+	var tw := p.create_tween().set_parallel(true)
 	tw.tween_property(p, "rotation:y", vis_angle[i], 0.22) \
 		.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	tw.tween_property(p, "position:y", 0.25, 0.08).set_ease(Tween.EASE_OUT)
@@ -867,6 +1154,7 @@ func _stars_for(m: int, best: int) -> int:
 
 func _on_win() -> void:
 	solved = true
+	_log("win level %d" % level)
 	pointer.visible = false
 	tutorial_label.visible = false
 	_buzz(60)
@@ -875,7 +1163,7 @@ func _on_win() -> void:
 	var parent: Dictionary = res["parent"]
 	for k in order.size():
 		var p: Node3D = pivots[order[k]]
-		var tw := create_tween()
+		var tw := p.create_tween()
 		tw.tween_interval(0.3 + k * 0.04)
 		tw.tween_property(p, "position:y", 0.4, 0.12).set_ease(Tween.EASE_OUT)
 		tw.tween_property(p, "position:y", 0.0, 0.25) \
@@ -922,9 +1210,9 @@ func _on_win() -> void:
 		win_stars.add_child(StarIcon.new(s < stars))
 	win_info.text = (t("win_info") % [moves, reward]) + extra
 	coins_label.text = t("coins") % coins
-	var show_tw := create_tween()
-	show_tw.tween_interval(start_delay + 1.6)
-	show_tw.tween_callback(func():
+	win_tween = create_tween()
+	win_tween.tween_interval(start_delay + 1.6)
+	win_tween.tween_callback(func():
 		win_panel.visible = true
 		win_panel.scale = Vector2(0.6, 0.6)
 		win_panel.pivot_offset = win_panel.size / 2.0
@@ -939,17 +1227,18 @@ func _drive_truck(path: Array[int], model: String, delay: float) -> void:
 	board.add_child(holder)
 	var truck := _model(model, holder, Vector3.ZERO, 0.0, 0.3)
 	truck.rotation.y = PI
-	var p0 := _cell_pos(path[0]) + Vector3(0, ROAD_Y, 0)
-	var p1 := _cell_pos(path[1]) + Vector3(0, ROAD_Y, 0)
+	var p0 := _cell_pos(path[0]) + Vector3(0, TOP, 0)
+	var p1 := _cell_pos(path[1]) + Vector3(0, TOP, 0)
 	holder.position = p0
 	holder.rotation.y = atan2(-(p1.x - p0.x), -(p1.z - p0.z))
 	holder.visible = false
-	var tw := create_tween()
+	# Owned by the truck: stops by itself when the level is cleared.
+	var tw := holder.create_tween()
 	tw.tween_interval(delay)
-	tw.tween_callback(func(): holder.visible = true)
+	tw.tween_callback(holder.show)
 	for k in range(1, path.size()):
-		var target := _cell_pos(path[k]) + Vector3(0, ROAD_Y, 0)
-		var prev := _cell_pos(path[k - 1]) + Vector3(0, ROAD_Y, 0)
+		var target := _cell_pos(path[k]) + Vector3(0, TOP, 0)
+		var prev := _cell_pos(path[k - 1]) + Vector3(0, TOP, 0)
 		var yaw := atan2(-(target.x - prev.x), -(target.z - prev.z))
 		tw.tween_property(holder, "rotation:y", yaw, 0.12)
 		tw.tween_property(holder, "position", target, 0.45)
@@ -1075,47 +1364,52 @@ func _home_pos(i: int) -> Vector3:
 func _build_home() -> void:
 	for c in home.get_children():
 		c.queue_free()
+	home_plots.clear()
 	for i in HOME_W * HOME_H:
 		var plot := Node3D.new()
 		home.add_child(plot)
 		plot.position = _home_pos(i)
-		_block(plot, mat_earth)
-		_grass(plot)
-		if i < home_built:
+		home_plots.append(plot)
+		_ground(plot, 0, (i % HOME_W + i / HOME_W) % 2 == 1, false, false)
+		if i < home_built + HOME_GIFT:
 			_home_item(plot, i, false)
 
 
 func _home_item(plot: Node3D, i: int, animate: bool) -> void:
 	var name: String = HOME_ITEMS[i]
-	var is_house := name.begins_with("building")
 	var holder := Node3D.new()
 	plot.add_child(holder)
-	var scl := TILE * (0.72 if is_house else 0.96)
-	var item := _model(name, holder, Vector3(0, 0.1, 0), PI / 2.0 * (i % 4), scl)
-	if is_house:
-		item.scale.y = TILE * 0.5
-		var rec := _paint_building(item, name, ROOF_COLORS[i % ROOF_COLORS.size()])
-		_add_smoke(holder, Vector3(0.3, rec["top"] + 0.35, 0))
+	match name:
+		"house":
+			_place_house(_house_mesh(i % 4, ROOF_COLORS[i % 3]), holder, 0.0)
+			holder.rotation.y = PI
+			_add_smoke(holder, Vector3(-0.3, 1.2, 0.2))
+		"main":
+			_place_house(_main_mesh(), holder, 0.0)
+			holder.rotation.y = PI
+			_add_smoke(holder, Vector3(-0.42, 1.35, 0.18))
+		_:
+			_show_mesh(_garden_mesh(name), mat_paint, holder).position.y = TOP
 	if animate:
 		holder.scale = Vector3.ONE * 0.01
-		create_tween().tween_property(holder, "scale", Vector3.ONE, 0.45) \
+		holder.create_tween().tween_property(holder, "scale", Vector3.ONE, 0.45) \
 			.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 
 func _update_island_ui() -> void:
 	if home_info == null:
 		return
-	if home_built >= HOME_ITEMS.size():
+	if home_built >= HOME_ITEMS.size() - HOME_GIFT:
 		home_info.text = t("complete")
 		build_button.visible = false
 		return
 	build_button.visible = true
-	home_info.text = t("built") % [home_built, HOME_ITEMS.size(), coins]
+	home_info.text = t("built") % [home_built, HOME_ITEMS.size() - HOME_GIFT, coins]
 	build_button.text = t("build") % _home_price(home_built)
 
 
 func _on_build() -> void:
-	if home_built >= HOME_ITEMS.size():
+	if home_built >= HOME_ITEMS.size() - HOME_GIFT:
 		return
 	var price := _home_price(home_built)
 	if coins < price:
@@ -1123,8 +1417,8 @@ func _on_build() -> void:
 		home_info.text = t("need") % price
 		return
 	coins -= price
-	var plot: Node3D = home.get_child(home_built)
-	_home_item(plot, home_built, true)
+	var spot := home_built + HOME_GIFT
+	_home_item(home_plots[spot], spot, true)
 	home_built += 1
 	_save()
 	snd_win.play()
@@ -1140,6 +1434,7 @@ func _render_icon() -> void:
 	env.background_mode = Environment.BG_CLEAR_COLOR
 	island_sand.visible = false
 	island_earth.visible = false
+	island_grass.visible = false
 	for c in get_children():
 		if c is MeshInstance3D and c.material_override == water:
 			c.visible = false
@@ -1149,9 +1444,7 @@ func _render_icon() -> void:
 	add_child(board)
 	var pivot := Node3D.new()
 	board.add_child(pivot)
-	_box(Vector3(TILE, 0.6, TILE), mat_earth, Vector3(0, -0.31, 0), pivot)
-	_grass(pivot)
-	_road(pivot, 4)
+	_ground(pivot, 4, false, true, false).set_shader_parameter("lit", 1.0)
 	_build_main_house(pivot, 4)
 	pivot.rotation.y = deg_to_rad(-35)
 	camera = Camera3D.new()
@@ -1181,10 +1474,6 @@ func _find_particles(n: Node, out: Array) -> void:
 # ---------- assets and materials ----------
 
 func _load_assets() -> void:
-	var city := ["grass", "grass-trees", "grass-trees-tall", "pavement", "pavement-fountain", "building-garage"]
-	city.append_array(HOUSES)
-	for n in city:
-		models[n] = load("res://assets/city/%s.glb" % n)
 	for n in TRUCKS:
 		models[n] = load("res://assets/vehicles/%s.glb" % n)
 	var lilita: FontFile = load("res://assets/fonts/lilita_one_regular.ttf")
@@ -1195,6 +1484,7 @@ func _load_assets() -> void:
 	lilita.fallbacks = [heavy]
 	font = lilita
 	house_shader = load("res://house.gdshader")
+	tile_shader = load("res://tile.gdshader")
 
 
 func _mat(c: Color, rough := 0.9) -> StandardMaterial3D:
@@ -1205,29 +1495,18 @@ func _mat(c: Color, rough := 0.9) -> StandardMaterial3D:
 
 
 func _make_materials() -> void:
-	mat_earth = _mat(Color(0.55, 0.38, 0.25))
-	mat_earth_dark = _mat(Color(0.4, 0.27, 0.18))
-	mat_sand = _mat(Color(0.96, 0.86, 0.62))
+	mat_earth = _mat(Color(0.62, 0.44, 0.28))
+	mat_sand = _mat(Color(0.98, 0.87, 0.62))
+	mat_grass = _mat(Color(0.45, 0.69, 0.29))
 	mat_white = _mat(Color(0.97, 0.96, 0.92))
-	mat_frame = _mat(Color(0.85, 0.82, 0.76))
-	mat_wood = _mat(Color(0.62, 0.4, 0.24))
+	mat_paint = ShaderMaterial.new()
+	mat_paint.shader = house_shader
+	mat_paint.set_shader_parameter("grey", 0.0)
 	mat_flag = _mat(Color(0.9, 0.2, 0.2))
-	mat_asphalt = _mat(Color(0.27, 0.28, 0.31))
-	mat_curb = _mat(Color(0.86, 0.86, 0.84))
-	mat_gold = _mat(Color(0.95, 0.62, 0.02), 0.45)
-	mat_gold.metallic = 0.3
-	mat_gold.emission_enabled = true
-	mat_gold.emission = Color(0.9, 0.55, 0.05)
-	mat_gold.emission_energy_multiplier = 0.25
 	mat_smoke = _mat(Color(0.92, 0.92, 0.95))
 	mat_smoke.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat_smoke.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat_smoke.vertex_color_use_as_albedo = true
-	mat_glow = StandardMaterial3D.new()
-	mat_glow.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat_glow.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat_glow.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	mat_glow.albedo_color = Color(1.0, 0.85, 0.4, 0.1)
 
 
 func _box(size: Vector3, mat: Material, pos: Vector3, parent: Node) -> MeshInstance3D:
@@ -1249,36 +1528,33 @@ func _make_world() -> void:
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color(0.1, 0.33, 0.45)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.75, 0.85, 1.0)
-	env.ambient_light_energy = 0.34
-	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 0.92
-	env.adjustment_enabled = true
-	env.adjustment_saturation = 1.12
-	env.adjustment_contrast = 1.08
+	env.ambient_light_color = Color(0.66, 0.78, 1.0)
+	env.ambient_light_energy = 0.4
+	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
 	env_node.environment = env
 	add_child(env_node)
 
-	var sun := DirectionalLight3D.new()
+	sun = DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-58, -35, 0)
-	sun.light_color = Color(1.0, 0.94, 0.84)
-	sun.light_energy = 1.05
+	sun.light_color = Color(1.0, 0.95, 0.84)
+	sun.light_energy = 0.46
 	sun.shadow_enabled = true
-	sun.directional_shadow_max_distance = 45.0
+	# One shadow layer instead of four: a third fewer draw calls.
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	sun.shadow_blur = 1.4
 	add_child(sun)
 
 	rig = Node3D.new()
 	add_child(rig)
 	camera = Camera3D.new()
 	camera.keep_aspect = Camera3D.KEEP_WIDTH
-	camera.fov = 30
+	camera.fov = 24
+	camera.near = 1.0
 	rig.add_child(camera)
 
 	var sea := MeshInstance3D.new()
 	var plane := PlaneMesh.new()
 	plane.size = Vector2(90, 90)
-	plane.subdivide_width = 140
-	plane.subdivide_depth = 140
 	sea.mesh = plane
 	water = ShaderMaterial.new()
 	water.shader = load("res://water.gdshader")
@@ -1286,8 +1562,14 @@ func _make_world() -> void:
 	sea.position = Vector3(0, -0.72, 0)
 	add_child(sea)
 
-	island_sand = _box(Vector3.ONE, mat_sand, Vector3(0, -0.8, 0), self)
-	island_earth = _box(Vector3.ONE, mat_earth_dark, Vector3(0, -1.9, 0), self)
+	var land := Node3D.new()
+	add_child(land)
+	island_sand = _show_mesh(null, mat_sand, land, false)
+	island_sand.position.y = -0.36
+	island_earth = _show_mesh(null, mat_earth, land)
+	island_earth.position.y = -0.1
+	island_grass = _show_mesh(null, mat_grass, land, false)
+	island_grass.position.y = 0.09
 
 	board = Node3D.new()
 	add_child(board)
@@ -1318,14 +1600,15 @@ func _add_smoke(parent: Node3D, local_pos: Vector3) -> CPUParticles3D:
 	var p := CPUParticles3D.new()
 	parent.add_child(p)
 	p.position = local_pos
-	p.amount = 5
+	p.amount = 4
+	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	p.lifetime = 2.4
 	p.preprocess = 2.4
 	var puff := SphereMesh.new()
 	puff.radius = 0.1
 	puff.height = 0.2
-	puff.radial_segments = 6
-	puff.rings = 3
+	puff.radial_segments = 8
+	puff.rings = 4
 	puff.material = mat_smoke
 	p.mesh = puff
 	p.direction = Vector3(0.3, 1, 0)
@@ -1362,18 +1645,15 @@ func _make_life() -> void:
 	for k in 2:
 		var b := Node3D.new()
 		add_child(b)
-		_box(Vector3(0.5, 0.22, 1.2), mat_wood, Vector3(0, 0.05, 0), b)
-		_box(Vector3(0.44, 0.06, 1.1), mat_white, Vector3(0, 0.18, 0), b)
-		_box(Vector3(0.05, 1.3, 0.05), mat_wood, Vector3(0, 0.8, 0.05), b)
-		var sail := MeshInstance3D.new()
+		var list := []
+		_cube(list, Vector3(0.5, 0.22, 1.2), Vector3(0, 0.05, 0), Color(0.75, 0.42, 0.26))
+		_cube(list, Vector3(0.44, 0.06, 1.1), Vector3(0, 0.18, 0), Color.WHITE)
+		_cube(list, Vector3(0.05, 1.3, 0.05), Vector3(0, 0.8, 0.05), Color(0.6, 0.4, 0.26))
 		var pm := PrismMesh.new()
 		pm.size = Vector3(0.8, 1.1, 0.02)
 		pm.left_to_right = 0.0
-		sail.mesh = pm
-		sail.material_override = mat_white
-		sail.position = Vector3(0, 0.85, 0.08)
-		sail.rotation.y = PI / 2.0
-		b.add_child(sail)
+		_piece(list, pm, Vector3(0, 0.85, 0.08), Color.WHITE, Basis(Vector3.UP, PI / 2.0))
+		_show_mesh(_bake(list), mat_paint, b, false)
 		boats.append({"node": b, "r": 13.0 + k * 2.5, "a": k * PI + 0.6, "speed": 0.04 + k * 0.015})
 
 
@@ -1381,10 +1661,14 @@ func _process(delta: float) -> void:
 	if rig == null or pointer == null:
 		return
 	var tm := Time.get_ticks_msec() / 1000.0
+	trace_timer += delta
+	if trace_timer > 3.0:
+		trace_timer = 0.0
+		_log_load()
 	if mode == "menu":
 		rig.rotation.y += delta * 0.12
 	if is_instance_valid(flag):
-		flag.rotation.y = sin(tm * 3.0) * 0.35
+		flag.rotation.y = flag.get_meta("base") + sin(tm * 3.0) * 0.3
 	if pointer.visible and pointer_tile >= 0 and pointer_tile < pivots.size():
 		pointer.position = camera.unproject_position(pivots[pointer_tile].global_position + Vector3(0, 0.2, 0))
 		var s := 1.0 + sin(tm * 5.0) * 0.12
@@ -1678,6 +1962,31 @@ func _make_ui() -> void:
 	fade.color = Color(SEA_DARK, 0.0)
 	root.add_child(fade)
 	_apply_sound()
+
+
+## Shown on the next start if the game died last time.
+func _show_crash(text: String) -> void:
+	var center := CenterContainer.new()
+	_full(center)
+	center.mouse_filter = Control.MOUSE_FILTER_STOP
+	menu.get_parent().add_child(center)
+	var p := PanelContainer.new()
+	p.add_theme_stylebox_override("panel", _panel_style(Color(1, 1, 1, 0.98)))
+	center.add_child(p)
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 14)
+	p.add_child(vb)
+	for row in [[t("crash"), 34, Color(0.85, 0.4, 0.2)], [t("crash_note"), 26, Color(0.3, 0.38, 0.45)], [text, 20, Color(0.2, 0.25, 0.3)]]:
+		var l := _label(row[0], row[1], row[2])
+		l.custom_minimum_size.x = 600
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		vb.add_child(l)
+	var copy := _button(t("copy"), Color(0.36, 0.75, 0.35), 34, Vector2(0, 90), func(): pass)
+	copy.pressed.connect(func():
+		DisplayServer.clipboard_set(text)
+		copy.text = t("copied"))
+	vb.add_child(copy)
+	vb.add_child(_button(t("close"), Color(0.9, 0.93, 0.96), 34, Vector2(0, 90), center.queue_free))
 
 
 # ---------- headless check ----------

@@ -1,42 +1,34 @@
 shader_type spatial;
-render_mode cull_disabled, shadows_disabled;
+render_mode unshaded, shadows_disabled;
+// Calm toon sea: turquoise shallows, a foam line at the beach, soft moving ripples.
 
-uniform vec3 deep_color : source_color = vec3(0.1, 0.33, 0.45);
-uniform vec3 shallow_color : source_color = vec3(0.3, 0.62, 0.64);
+uniform vec3 deep_color : source_color = vec3(0.09, 0.47, 0.68);
+uniform vec3 mid_color : source_color = vec3(0.17, 0.65, 0.78);
+uniform vec3 shallow_color : source_color = vec3(0.5, 0.88, 0.85);
 uniform vec3 foam_color : source_color = vec3(1.0, 1.0, 1.0);
 uniform vec2 island_half = vec2(6.6, 6.6);
+uniform float corner = 1.1;
 
 varying vec3 world_pos;
 
-float wave(vec2 p, float t) {
-	return sin(p.x * 0.55 + t * 1.1) * 0.07
-		+ sin(p.y * 0.75 - t * 0.85) * 0.06
-		+ sin((p.x + p.y) * 1.4 + t * 1.6) * 0.025;
-}
-
 void vertex() {
 	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	float h = wave(world_pos.xz, TIME);
-	float e = 0.15;
-	float hx = wave(world_pos.xz + vec2(e, 0.0), TIME);
-	float hz = wave(world_pos.xz + vec2(0.0, e), TIME);
-	VERTEX.y += h;
-	NORMAL = normalize(vec3(h - hx, e, h - hz));
 }
 
 void fragment() {
-	vec2 q = abs(world_pos.xz) - island_half;
-	float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
-	float shore = clamp(1.0 - d / 3.5, 0.0, 1.0);
-	vec3 col = mix(deep_color, shallow_color, shore * shore);
+	vec2 p = world_pos.xz;
+	vec2 q = abs(p) - island_half + corner;
+	float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - corner;
+	d += sin(p.x * 1.3 + TIME * 0.9) * 0.06 + sin(p.y * 1.1 - TIME * 0.7) * 0.06;
+	vec3 col = mix(shallow_color, mid_color, smoothstep(0.2, 2.2, d));
+	col = mix(col, deep_color, smoothstep(1.8, 7.0, d));
 
-	// Rings of foam rolling towards the beach.
-	float rings = smoothstep(0.86, 1.0, sin(d * 2.6 + TIME * 1.8) * 0.5 + 0.5);
-	float foam = rings * smoothstep(2.6, 0.3, d) * 0.45;
-	foam += smoothstep(0.45, 0.0, d);
+	float r = sin(p.x * 0.9 + sin(p.y * 0.7 + TIME * 0.35) * 1.6)
+		+ sin(p.y * 1.7 - TIME * 0.5 + sin(p.x * 0.6) * 1.8);
+	col += vec3(0.05, 0.08, 0.08) * smoothstep(1.55, 1.9, r);
 
-
+	float ring = 0.75 + sin(TIME * 0.8) * 0.15;
+	float foam = 1.0 - smoothstep(0.14, 0.2, d);
+	foam += (1.0 - smoothstep(0.03, 0.08, abs(d - ring))) * 0.45;
 	ALBEDO = mix(col, foam_color, clamp(foam, 0.0, 1.0));
-	ROUGHNESS = 0.35;
-	SPECULAR = 0.35;
 }
